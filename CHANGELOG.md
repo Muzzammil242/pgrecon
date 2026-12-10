@@ -2,6 +2,23 @@
 
 Release notes are written by hand, grouped by area. Dates use YYYY-MM-DD.
 
+## Unreleased
+
+- Oracle INTERVAL columns and PL/SQL declarations now convert with
+  their fields: INTERVAL YEAR(n) TO MONTH becomes interval year to
+  month, and INTERVAL DAY(n) TO SECOND(f) becomes interval day to
+  second(f), where both used to become a bare interval. The column
+  keeps Oracle's fractional-second precision (a bare interval kept
+  six digits), the schema says which kind of interval it holds, and
+  targets that refuse a bare INTERVAL as Oracle does accept it.
+  PL/SQL declarations without precisions (INTERVAL DAY TO SECOND)
+  convert too. PostgreSQL does not restrict values the way Oracle
+  does, and the note on each column now says so: a YEAR TO MONTH
+  column drops days and time silently instead of refusing them, a
+  DAY TO SECOND column keeps years and months, and neither enforces
+  the leading precision. Data read from Oracle never holds those
+  fields, so a migration loses nothing.
+
 ## 0.7.3 - 2026-10-05
 
 - PostgreSQL rejects a generated column in any partition key, and the

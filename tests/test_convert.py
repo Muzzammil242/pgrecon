@@ -11,7 +11,7 @@ from pgrecon.convert.identifiers import (
     _fold_expression,
 )
 from pgrecon.convert.schema import ident
-from pgrecon.convert.typemap import map_type
+from pgrecon.convert.typemap import map_code_type, map_type
 from pgrecon.inventory import open_db
 
 
@@ -33,7 +33,10 @@ from pgrecon.inventory import open_db
         ("TIMESTAMP(6)", (None, None, None), "timestamp(6)"),
         ("TIMESTAMP(6) WITH TIME ZONE", (None, None, None), "timestamptz(6)"),
         ("TIMESTAMP(3) WITH LOCAL TIME ZONE", (None, None, None), "timestamptz(3)"),
-        ("INTERVAL DAY(2) TO SECOND(6)", (None, None, None), "interval"),
+        ("INTERVAL DAY(2) TO SECOND(6)", (None,) * 3, "interval day to second(6)"),
+        ("INTERVAL DAY(9) TO SECOND(0)", (None,) * 3, "interval day to second(0)"),
+        ("INTERVAL DAY(2) TO SECOND(9)", (None,) * 3, "interval day to second(6)"),
+        ("INTERVAL YEAR(2) TO MONTH", (None, None, None), "interval year to month"),
         ("XMLTYPE", (None, None, None), "xml"),
         ("BINARY_DOUBLE", (None, None, None), "double precision"),
         ("FLOAT", (None, 126, None), "double precision"),
@@ -44,6 +47,24 @@ def test_type_mapping(
     oracle: str, args: tuple[int | None, int | None, int | None], expected: str
 ) -> None:
     assert map_type(oracle, *args).pg_type == expected
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("INTERVAL DAY TO SECOND", "interval day to second(6)"),
+        ("interval day (3) to second (2)", "interval day to second(2)"),
+        ("INTERVAL YEAR TO MONTH", "interval year to month"),
+        ("INTERVAL YEAR(4) TO MONTH", "interval year to month"),
+    ],
+)
+def test_code_interval_keeps_its_fields(source: str, expected: str) -> None:
+    # Oracle's defaults are DAY(2) and SECOND(6); a bare interval would
+    # take values the Oracle declaration refuses.
+    mapped = map_code_type(source)
+    assert mapped.pg_type == expected
+    assert "leading precision" in (mapped.note or "")
+    assert "not refused" in (mapped.note or "")
 
 
 @pytest.mark.parametrize(

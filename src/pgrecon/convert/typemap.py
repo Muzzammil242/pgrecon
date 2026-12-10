@@ -13,8 +13,12 @@ from dataclasses import dataclass
 _TIMESTAMP = re.compile(r"^TIMESTAMP\((\d+)\)$")
 _TIMESTAMP_TZ = re.compile(r"^TIMESTAMP\((\d+)\) WITH TIME ZONE$")
 _TIMESTAMP_LTZ = re.compile(r"^TIMESTAMP\((\d+)\) WITH LOCAL TIME ZONE$")
-_INTERVAL_YM = re.compile(r"^INTERVAL YEAR\(\d+\) TO MONTH$")
-_INTERVAL_DS = re.compile(r"^INTERVAL DAY\(\d+\) TO SECOND\(\d+\)$")
+# The dictionary writes both precisions (INTERVAL DAY(2) TO SECOND(6));
+# PL/SQL source may omit either or space them (INTERVAL DAY TO SECOND).
+_INTERVAL_YM = re.compile(r"^INTERVAL YEAR\s*(?:\(\s*(\d+)\s*\))?\s*TO MONTH$")
+_INTERVAL_DS = re.compile(
+    r"^INTERVAL DAY\s*(?:\(\s*(\d+)\s*\))?\s*TO SECOND\s*(?:\(\s*(\d+)\s*\))?$"
+)
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,43 @@ def _fractional(base: str, digits: str) -> Mapped:
             "fractional seconds beyond microseconds are truncated",
         )
     return Mapped(f"{base}({precision})")
+
+
+def _interval(dtype: str) -> Mapped | None:
+    """An Oracle INTERVAL type with its fields, or None if dtype is not one.
+
+    PostgreSQL's interval takes the same field qualifiers (YEAR TO MONTH,
+    DAY TO SECOND(n)), so they are carried over: the column keeps Oracle's
+    fractional-second precision, the schema says which kind of interval it
+    holds, and an Oracle-compatible target that refuses a bare INTERVAL
+    accepts it. The qualifiers do not restrict values as Oracle does:
+    PostgreSQL zeroes the fields after the last one named and keeps the
+    ones before it, so YEAR TO MONTH silently drops days and time where
+    Oracle raises an error, and DAY TO SECOND still stores years and
+    months. PostgreSQL has no leading field precision (the 2 of DAY(2)),
+    so that bound is lost too. Data read from Oracle never holds the
+    refused fields; the notes are for values written after the move.
+    """
+    m = _INTERVAL_YM.match(dtype)
+    if m:
+        lead = m.group(1) or "2"
+        return Mapped(
+            "interval year to month",
+            f"days and time written to it are silently dropped, not refused;"
+            f" the leading precision YEAR({lead}) is not enforced",
+        )
+    m = _INTERVAL_DS.match(dtype)
+    if m:
+        lead = m.group(1) or "2"
+        seconds = _fractional("interval day to second", m.group(2) or "6")
+        notes = [
+            "years and months written to it are kept, not refused;"
+            f" the leading precision DAY({lead}) is not enforced"
+        ]
+        if seconds.note:
+            notes.append(seconds.note)
+        return Mapped(seconds.pg_type, "; ".join(notes))
+    return None
 
 
 def _char_width(dtype: str, length: int | None, char_length: int | None) -> int | None:
@@ -113,8 +154,9 @@ def map_type(
             clamped.pg_type,
             "LOCAL TIME ZONE display semantics move to the client timezone setting",
         )
-    if _INTERVAL_YM.match(dtype) or _INTERVAL_DS.match(dtype):
-        return Mapped("interval", "interval precision constraints are not carried over")
+    interval = _interval(dtype)
+    if interval:
+        return interval
 
     if dtype == "XMLTYPE":
         return Mapped(
@@ -160,6 +202,9 @@ def map_code_type(text: str) -> Mapped:
     if dtype in _CODE_TYPES:
         return Mapped(_CODE_TYPES[dtype])
     if dtype.startswith("INTERVAL"):
+        interval = _interval(dtype)
+        if interval:
+            return interval
         return Mapped("interval", "interval precision constraints are not carried over")
     base, length, precision, scale = dtype, None, None, None
     m = _SIZED.match(dtype)
