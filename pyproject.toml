@@ -39,6 +39,7 @@ dependencies = [
 pgrecon = "pgrecon.cli:app"
 
 [project.urls]
+Homepage = "https://paritas.tech/tools/"
 Repository = "https://github.com/Muzzammil242/pgrecon"
 Issues = "https://github.com/Muzzammil242/pgrecon/issues"
 Changelog = "https://github.com/Muzzammil242/pgrecon/blob/main/CHANGELOG.md"

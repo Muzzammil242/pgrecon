@@ -251,14 +251,15 @@ nightly against PostgreSQL 16 and 18 (fuzz.yml); locally:
 
     uv run python tools/fuzz_run.py --seeds 10
 
-## Commercial support
+## Paritas tools and commercial support
 
-The maintainer offers commercial migration assessment and delivery
-through [DevCrafter](https://devcrafterai.com), built on this core:
-narrative reports with per-finding remedies, effort estimation, and
-hands-on Oracle to PostgreSQL migration work. The core stays open
-under Apache-2.0. See [SUPPORT.md](SUPPORT.md) for the full support
-and partner directory.
+pgrecon is one of the [Paritas tools](https://paritas.tech/tools/).
+Commercial migration assessment and delivery, built on this core, is
+available through [Tech Style](https://tech-style.co): narrative
+reports with per-finding remedies, effort estimation, and hands-on
+Oracle to PostgreSQL migration work. The core stays open under
+Apache-2.0. See [SUPPORT.md](SUPPORT.md) for the full support and
+partner directory.
 
 ## Acknowledgements
 
