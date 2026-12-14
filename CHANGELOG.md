@@ -2,7 +2,7 @@
 
 Release notes are written by hand, grouped by area. Dates use YYYY-MM-DD.
 
-## Unreleased
+## 0.7.4 - 2026-12-14
 
 - Oracle INTERVAL columns and PL/SQL declarations now convert with
   their fields: INTERVAL YEAR(n) TO MONTH becomes interval year to
@@ -18,6 +18,10 @@ Release notes are written by hand, grouped by area. Dates use YYYY-MM-DD.
   DAY TO SECOND column keeps years and months, and neither enforces
   the leading precision. Data read from Oracle never holds those
   fields, so a migration loses nothing.
+- pgrecon is one of the Paritas tools (https://paritas.tech/tools/),
+  which is now the project homepage. Commercial assessment and
+  migration work goes through Tech Style (https://tech-style.co);
+  README and SUPPORT.md say so.
 
 ## 0.7.3 - 2026-10-05
 
