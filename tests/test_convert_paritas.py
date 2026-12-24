@@ -49,9 +49,15 @@ def test_cli_target_option(staff_db: Path, tmp_path: Path) -> None:
     residue = tmp_path / "residue.txt"
     args = ["convert", "--db", str(staff_db), "--out", str(out)]
     args += ["--residue", str(residue)]
-    assert runner.invoke(app, [*args, "--target", "paritas"]).exit_code == 0
-    assert "-- Target: Paritas." in out.read_text(encoding="utf-8")
-    assert runner.invoke(app, args).exit_code == 0
+    result = runner.invoke(app, [*args, "--target", "paritas"])
+    assert result.exit_code == 0
+    assert "PRE-RELEASE" in result.output
+    sql = out.read_text(encoding="utf-8")
+    assert "-- Target: Paritas." in sql
+    assert "PRE-RELEASE" not in sql
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0
+    assert "PRE-RELEASE" not in result.output
     assert "Paritas" not in out.read_text(encoding="utf-8")
 
 

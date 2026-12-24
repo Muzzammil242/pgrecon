@@ -25,6 +25,12 @@ from pgrecon.rules.engine import run_rules, summarize
 # the console noise helps nobody.
 logging.getLogger("sqlglot").setLevel(logging.ERROR)
 
+_PARITAS_PRE_RELEASE = (
+    "pgrecon: warning: the Paritas target is PRE-RELEASE. It is not part of"
+    " a pgrecon release, its output may change, and it is not yet checked"
+    " against Oracle 21c. See docs/paritas-target.md."
+)
+
 app = typer.Typer(
     help="Migration reconnaissance for PostgreSQL.",
     no_args_is_help=True,
@@ -289,6 +295,9 @@ def convert(
         typer.Option(
             help="Kind of server the DDL is for: postgres or paritas."
             " Defaults to postgres, or to what --server-version shows."
+            " paritas is PRE-RELEASE: not part of a pgrecon release, its"
+            " output may change, and it is not yet checked against Oracle"
+            " 21c; see docs/paritas-target.md."
         ),
     ] = None,
     server_version: Annotated[
@@ -335,6 +344,10 @@ def convert(
             )
         kind = seen
     kind = kind or Target.POSTGRES
+    if kind is Target.PARITAS:
+        # On stderr, so what is written to the files and to stdout is
+        # the same with and without the warning.
+        typer.echo(_PARITAS_PRE_RELEASE, err=True)
     result = convert_schema(db, kind)
     out.write_text(result.sql, encoding="utf-8", newline="\n")
     residue.write_text(residue_report(result.residue), encoding="utf-8", newline="\n")
