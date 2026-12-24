@@ -538,7 +538,7 @@ def emit_tables(
         emitted[(owner, table)] = kept_columns
         if meta is not None:
             partition_count += _emit_partition_children(
-                conn, owner, table, meta, out, residue, names
+                conn, owner, table, meta, out, residue, names, paritas
             )
 
     return table_count, partition_count

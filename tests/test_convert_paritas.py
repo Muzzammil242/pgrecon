@@ -287,3 +287,54 @@ def test_postgres_output_for_the_same_inventory(docs_db: Path) -> None:
     assert "    filed timestamp(0)" in result.sql
     assert "    body text DEFAULT ''" in result.sql
     assert [r for r in result.residue if "BYTE semantics" in r.reason]
+
+
+@pytest.fixture
+def sales_db(tmp_path: Path) -> Path:
+    db = tmp_path / "inv.db"
+    conn = open_db(db)
+    conn.executescript(
+        """
+        INSERT INTO tables (owner, table_name, temporary) VALUES
+          ('HR', 'SALES', 'N');
+        INSERT INTO columns
+          (owner, table_name, column_name, position, data_type,
+           data_length, data_precision, data_scale, nullable) VALUES
+          ('HR', 'SALES', 'SALE_ID',   1, 'NUMBER', 22, 10, 0, 'N'),
+          ('HR', 'SALES', 'SALE_DATE', 2, 'DATE',   7, NULL, NULL, 'N');
+        INSERT INTO part_tables (owner, table_name, partitioning_type,
+                                 subpartitioning_type, partition_count, interval)
+          VALUES ('HR', 'SALES', 'RANGE', 'NONE', 2, NULL);
+        INSERT INTO part_key_columns (owner, table_name, column_name, position)
+          VALUES ('HR', 'SALES', 'SALE_DATE', 1);
+        INSERT INTO part_partitions (owner, table_name, partition_name, position,
+                                     high_value, truncated)
+          VALUES ('HR', 'SALES', 'P_2024', 1,
+                  'TO_DATE('' 2025-01-01 00:00:00'', ''SYYYY-MM-DD HH24:MI:SS'','
+                  || ' ''NLS_CALENDAR=GREGORIAN'')', 0),
+                 ('HR', 'SALES', 'P_REST', 2, 'MAXVALUE', 0);
+        """
+    )
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_paritas_date_partition_bounds_are_timestamp_literals(
+    sales_db: Path,
+) -> None:
+    # Measured on a Paritas server: a DATE key refuses the bare string
+    # '2025-01-01 00:00:00' as a bound (ORA-01830) and takes the
+    # TIMESTAMP literal, routing rows by the time of day as well.
+    sql = convert_schema(sales_db, Target.PARITAS).sql
+    assert (
+        "CREATE TABLE sales_p_2024 PARTITION OF sales FOR VALUES"
+        " FROM (MINVALUE) TO (TIMESTAMP '2025-01-01 00:00:00');" in sql
+    )
+    assert (
+        "CREATE TABLE sales_p_rest PARTITION OF sales FOR VALUES"
+        " FROM (TIMESTAMP '2025-01-01 00:00:00') TO (MAXVALUE);" in sql
+    )
+    plain = convert_schema(sales_db).sql
+    assert "FROM (MINVALUE) TO ('2025-01-01 00:00:00');" in plain
+    assert "TIMESTAMP '" not in plain

@@ -24,14 +24,21 @@ _BOUND_DATE = re.compile(
 )
 
 
-def _bound_to_pg(value: str | None) -> str | None:
-    """One partition bound as a PostgreSQL literal, or None to decline."""
+def _bound_to_pg(value: str | None, typed_dates: bool = False) -> str | None:
+    """One partition bound as a PostgreSQL literal, or None to decline.
+
+    A date bound is written as a bare string, which PostgreSQL reads in
+    the key column's type. With typed_dates it is a TIMESTAMP literal
+    instead, for a server whose DATE reads a bare string by a date
+    format and refuses the time of day in it.
+    """
     v = (value or "").strip()
     if not v:
         return None
     if v.upper() == "MAXVALUE":
         return "MAXVALUE"
-    v = _BOUND_DATE.sub(lambda m: "'" + m.group(1).strip() + "'", v)
+    prefix = "TIMESTAMP '" if typed_dates else "'"
+    v = _BOUND_DATE.sub(lambda m: prefix + m.group(1).strip() + "'", v)
     if "TO_DATE" in v.upper() or "TO_TIMESTAMP" in v.upper():
         return None
     return v
@@ -108,6 +115,7 @@ def _child_spec(
     position: int,
     total: int,
     prev: str,
+    typed_dates: bool = False,
 ) -> tuple[str | None, str]:
     """One child's FOR VALUES spec and the next range floor."""
     if ptype == "HASH":
@@ -118,9 +126,9 @@ def _child_spec(
         hv = (high_value or "").strip()
         if hv.upper() == "DEFAULT":
             return "DEFAULT", prev
-        bound = _bound_to_pg(hv)
+        bound = _bound_to_pg(hv, typed_dates)
         return (f"FOR VALUES IN ({bound})" if bound else None), prev
-    bound = _bound_to_pg(high_value)
+    bound = _bound_to_pg(high_value, typed_dates)
     if bound is None:
         return None, prev
     return f"FOR VALUES FROM ({prev}) TO ({bound})", bound
@@ -134,6 +142,7 @@ def _emit_partition_children(
     out: list[str],
     residue: list[Residue],
     names: NameRegistry,
+    typed_dates: bool = False,
 ) -> int:
     parts = conn.execute(
         "SELECT partition_name, position, high_value, truncated"
@@ -191,6 +200,7 @@ def _emit_partition_children(
             p["position"] or 1,
             len(parts),
             prev,
+            typed_dates,
         )
         if spec is None:
             residue.append(
@@ -263,6 +273,7 @@ def _emit_partition_children(
                     s["position"] or 1,
                     len(subs),
                     sub_prev,
+                    typed_dates,
                 )
                 if sub_spec is None:
                     residue.append(
