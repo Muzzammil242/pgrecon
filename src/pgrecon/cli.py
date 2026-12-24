@@ -285,9 +285,19 @@ def convert(
         typer.Option(help="Where to write the residue report."),
     ] = Path("schema_residue.txt"),
     target: Annotated[
-        str,
-        typer.Option(help="Kind of server the DDL is for: postgres or paritas."),
-    ] = "postgres",
+        str | None,
+        typer.Option(
+            help="Kind of server the DDL is for: postgres or paritas."
+            " Defaults to postgres, or to what --server-version shows."
+        ),
+    ] = None,
+    server_version: Annotated[
+        str | None,
+        typer.Option(
+            help="What 'select version()' returns on the target server;"
+            " pgrecon checks it against --target without connecting."
+        ),
+    ] = None,
 ) -> None:
     """Convert schema structure to PostgreSQL DDL, offline.
 
@@ -295,15 +305,36 @@ def convert(
     inventory's dictionary facts. Everything the converter cannot
     port faithfully lands in the residue report instead of the DDL.
     """
-    from pgrecon.convert import Target, convert_schema, residue_report
+    from pgrecon.convert import (
+        Target,
+        classify_server,
+        convert_schema,
+        residue_report,
+    )
 
-    try:
-        kind = Target(target.lower())
-    except ValueError:
-        raise typer.BadParameter(
-            f"{target!r} is not a target; choose postgres or paritas",
-            param_hint="--target",
-        ) from None
+    kind = None
+    if target is not None:
+        try:
+            kind = Target(target.lower())
+        except ValueError:
+            raise typer.BadParameter(
+                f"{target!r} is not a target; choose postgres or paritas",
+                param_hint="--target",
+            ) from None
+    if server_version is not None:
+        seen = classify_server(server_version)
+        if seen is None:
+            raise typer.BadParameter(
+                "not the version text of a PostgreSQL or Paritas server",
+                param_hint="--server-version",
+            )
+        if kind is not None and kind is not seen:
+            raise typer.BadParameter(
+                f"the server is {seen.value}, but --target says {kind.value}",
+                param_hint="--server-version",
+            )
+        kind = seen
+    kind = kind or Target.POSTGRES
     result = convert_schema(db, kind)
     out.write_text(result.sql, encoding="utf-8", newline="\n")
     residue.write_text(residue_report(result.residue), encoding="utf-8", newline="\n")

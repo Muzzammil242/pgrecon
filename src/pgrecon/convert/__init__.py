@@ -11,6 +11,13 @@ from pgrecon.convert.schema import (
     convert_schema,
     residue_report,
 )
-from pgrecon.convert.target import Target
+from pgrecon.convert.target import Target, classify_server
 
-__all__ = ["Conversion", "Residue", "Target", "convert_schema", "residue_report"]
+__all__ = [
+    "Conversion",
+    "Residue",
+    "Target",
+    "classify_server",
+    "convert_schema",
+    "residue_report",
+]

@@ -30,7 +30,7 @@ from pgrecon.convert.mviews import _emit_mviews, mview_queries
 from pgrecon.convert.namespace import NameRegistry
 from pgrecon.convert.residue import Residue as Residue
 from pgrecon.convert.tables import emit_tables
-from pgrecon.convert.target import Target
+from pgrecon.convert.target import PARITAS_GUARD, Target
 from pgrecon.convert.triggers import _emit_triggers
 from pgrecon.convert.views import _emit_views
 
@@ -73,6 +73,7 @@ def _convert(conn: sqlite3.Connection, target: Target) -> Conversion:
         # A script for one kind of server must not pass for the other:
         # the two differ in what the same type name means.
         out.append("-- Target: Paritas. Do not apply to plain PostgreSQL.")
+        out.extend(PARITAS_GUARD)
     out.append("")
 
     # Tables and the columns that actually made it into the DDL; the
