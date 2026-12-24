@@ -5,6 +5,8 @@ from typer.testing import CliRunner
 
 from pgrecon.cli import app
 from pgrecon.convert import Target, classify_server, convert_schema
+from pgrecon.convert.typemap import map_type
+from pgrecon.convert.typemap_paritas import map_paritas_type
 from pgrecon.inventory import open_db
 
 runner = CliRunner()
@@ -136,3 +138,152 @@ def test_cli_refuses_a_target_the_server_is_not(
     result = runner.invoke(app, args)
     assert result.exit_code != 0
     assert not (tmp_path / "schema.sql").exists()
+
+
+# What the Paritas target writes for each Oracle type. The right-hand
+# side is the Oracle spelling of the same type, so nothing here is an
+# expected server result; that the server accepts each is not measured.
+@pytest.mark.parametrize(
+    ("oracle", "args", "expected"),
+    [
+        ("NUMBER", (22, None, None), "NUMBER"),
+        ("NUMBER", (22, None, 0), "NUMBER(*,0)"),
+        ("NUMBER", (22, 4, 0), "NUMBER(4)"),
+        ("NUMBER", (22, 10, 0), "NUMBER(10)"),
+        ("NUMBER", (22, 38, 0), "NUMBER(38)"),
+        ("NUMBER", (22, 8, 2), "NUMBER(8,2)"),
+        ("NUMBER", (22, 5, -2), "NUMBER(5,-2)"),
+        ("FLOAT", (22, 126, None), "FLOAT"),
+        ("FLOAT", (22, 53, None), "FLOAT(53)"),
+        ("BINARY_FLOAT", (4, None, None), "BINARY_FLOAT"),
+        ("BINARY_DOUBLE", (8, None, None), "BINARY_DOUBLE"),
+        ("VARCHAR2", (50, None, None, 50, "B"), "VARCHAR2(50 BYTE)"),
+        ("VARCHAR2", (200, None, None, 50, "C"), "VARCHAR2(50 CHAR)"),
+        ("VARCHAR2", (50, None, None), "VARCHAR2(50)"),
+        ("NVARCHAR2", (100, None, None, 50, "C"), "VARCHAR2(50 CHAR)"),
+        ("NVARCHAR2", (100, None, None), "VARCHAR2(50 CHAR)"),
+        ("CHAR", (3, None, None, 3, "B"), "CHAR(3 BYTE)"),
+        ("NCHAR", (6, None, None, 3, "C"), "CHAR(3 CHAR)"),
+        ("CLOB", (4000, None, None), "CLOB"),
+        ("NCLOB", (4000, None, None), "NCLOB"),
+        ("BLOB", (4000, None, None), "BLOB"),
+        ("RAW", (16, None, None), "RAW(16)"),
+        ("LONG", (0, None, None), "LONG"),
+        ("LONG RAW", (0, None, None), "LONG RAW"),
+        ("DATE", (7, None, None), "DATE"),
+        ("TIMESTAMP(6)", (11, None, 6), "TIMESTAMP(6)"),
+        ("TIMESTAMP(9)", (11, None, 9), "TIMESTAMP(6)"),
+        ("TIMESTAMP(3) WITH TIME ZONE", (13, None, 3), "TIMESTAMP(3) WITH TIME ZONE"),
+        (
+            "TIMESTAMP(6) WITH LOCAL TIME ZONE",
+            (11, None, 6),
+            "TIMESTAMP(6) WITH LOCAL TIME ZONE",
+        ),
+        ("INTERVAL YEAR(2) TO MONTH", (5, 2, 0), "INTERVAL YEAR(2) TO MONTH"),
+        (
+            "INTERVAL DAY(2) TO SECOND(9)",
+            (11, 2, 9),
+            "INTERVAL DAY(2) TO SECOND(6)",
+        ),
+        ("XMLTYPE", (2000, None, None), "XMLTYPE"),
+        ("ROWID", (10, None, None), None),
+        ("UROWID", (4000, None, None), None),
+        ("BFILE", (530, None, None), None),
+        ("SDO_GEOMETRY", (1, None, None), None),
+        ("ADDRESS_T", (1, None, None), None),
+    ],
+)
+def test_paritas_type_mapping(
+    oracle: str, args: tuple[int | str | None, ...], expected: str | None
+) -> None:
+    assert map_paritas_type(oracle, *args).pg_type == expected
+
+
+def test_paritas_type_notes() -> None:
+    assert map_paritas_type("DATE", 7, None, None).note is None
+    assert map_paritas_type("VARCHAR2", 50, None, None, 50, "B").note is None
+    assert "national" in (map_paritas_type("NVARCHAR2", 100, None, None).note or "")
+    assert "rounded" in (map_paritas_type("TIMESTAMP(9)", 11, None, 9).note or "")
+    # Only the NVARCHAR2 refusal was seen on a server; every other note
+    # says it is a thing to check.
+    unchecked = "not yet checked on a Paritas server"
+    assert unchecked not in (map_paritas_type("NVARCHAR2", 100, None, None).note or "")
+    for oracle, args in (
+        ("NCHAR", (6, None, None, 3)),
+        ("LONG", (0, None, None)),
+        ("TIMESTAMP(9)", (11, None, 9)),
+        ("TIMESTAMP(6) WITH TIME ZONE", (13, None, 6)),
+        ("XMLTYPE", (2000, None, None)),
+    ):
+        assert unchecked in (map_paritas_type(oracle, *args).note or ""), oracle
+    assert "offset" in (
+        map_paritas_type("TIMESTAMP(6) WITH TIME ZONE", 13, None, 6).note or ""
+    )
+    assert map_paritas_type("BFILE", 530, None, None).note == (
+        map_type("BFILE", 530, None, None).note
+    )
+
+
+@pytest.fixture
+def docs_db(tmp_path: Path) -> Path:
+    db = tmp_path / "inv.db"
+    conn = open_db(db)
+    conn.executescript(
+        """
+        INSERT INTO nls_params (key, value) VALUES
+          ('NLS_CHARACTERSET', 'AL32UTF8');
+        INSERT INTO tables (owner, table_name, temporary) VALUES
+          ('HR', 'DOCS', 'N');
+        INSERT INTO columns
+          (owner, table_name, column_name, position, data_type,
+           data_length, data_precision, data_scale, nullable,
+           char_length, char_used) VALUES
+          ('HR', 'DOCS', 'DOC_ID', 1, 'NUMBER',    22, 10, 0, 'N', 0, NULL),
+          ('HR', 'DOCS', 'TITLE',  2, 'VARCHAR2',  80, NULL, NULL, 'N', 80, 'B'),
+          ('HR', 'DOCS', 'LABEL',  3, 'NVARCHAR2', 40, NULL, NULL, 'Y', 20, 'C'),
+          ('HR', 'DOCS', 'PRICE',  4, 'NUMBER',    22, 8, 2, 'Y', 0, NULL),
+          ('HR', 'DOCS', 'FILED',  5, 'DATE',      7, NULL, NULL, 'Y', 0, NULL),
+          ('HR', 'DOCS', 'BODY',   6, 'CLOB',      4000, NULL, NULL, 'Y', 0, NULL),
+          ('HR', 'DOCS', 'SCAN',   7, 'BFILE',     530, NULL, NULL, 'Y', 0, NULL);
+        INSERT INTO column_defaults
+          (owner, table_name, column_name, default_text, virtual, truncated)
+          VALUES ('HR', 'DOCS', 'BODY', 'EMPTY_CLOB()', 'NO', 0),
+                 ('HR', 'DOCS', 'PRICE', '0', 'NO', 0);
+        """
+    )
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_paritas_table_keeps_oracle_types(docs_db: Path) -> None:
+    result = convert_schema(docs_db, Target.PARITAS)
+    assert "    doc_id NUMBER(10) NOT NULL" in result.sql
+    assert "    title VARCHAR2(80 BYTE) NOT NULL" in result.sql
+    assert "    label VARCHAR2(20 CHAR)" in result.sql
+    assert "    price NUMBER(8,2) DEFAULT 0" in result.sql
+    assert "    filed DATE" in result.sql
+    assert "    body CLOB" in result.sql
+    assert "    scan " not in result.sql
+    reasons = {r.object_name: r.reason for r in result.residue}
+    assert "external file locators" in reasons["DOCS.SCAN"]
+    assert "national" in reasons["DOCS.LABEL"]
+    assert "DOCS.FILED" not in reasons
+    assert not [r for r in result.residue if "BYTE semantics" in r.reason]
+
+
+def test_paritas_drops_an_empty_lob_default(docs_db: Path) -> None:
+    result = convert_schema(docs_db, Target.PARITAS)
+    assert "body CLOB DEFAULT" not in result.sql
+    notes = [r for r in result.residue if r.object_name == "DOCS.BODY"]
+    assert len(notes) == 1
+    assert "EMPTY_CLOB()" in notes[0].reason
+
+
+def test_postgres_output_for_the_same_inventory(docs_db: Path) -> None:
+    result = convert_schema(docs_db)
+    assert "    doc_id bigint NOT NULL" in result.sql
+    assert "    title varchar(80) NOT NULL" in result.sql
+    assert "    filed timestamp(0)" in result.sql
+    assert "    body text DEFAULT ''" in result.sql
+    assert [r for r in result.residue if "BYTE semantics" in r.reason]

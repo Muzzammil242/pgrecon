@@ -18,7 +18,9 @@ from pgrecon.convert.identifiers import (
 from pgrecon.convert.namespace import NameRegistry
 from pgrecon.convert.partitions import _emit_partition_children, _partition_meta
 from pgrecon.convert.residue import Residue
+from pgrecon.convert.target import Target
 from pgrecon.convert.typemap import expression_family, map_type
+from pgrecon.convert.typemap_paritas import map_paritas_type
 
 # Oracle identity columns store their backing sequence as the column
 # default; the name is always ISEQ$$_<object id>.
@@ -146,12 +148,16 @@ def emit_tables(
     names: NameRegistry,
     skip_mviews: set[str] | None = None,
     sequence_names: set[str] | None = None,
+    target: Target = Target.POSTGRES,
 ) -> tuple[int, int]:
     """Emit every table; returns (table_count, partition_count).
 
     Tables named in skip_mviews are materialized-view containers whose
-    defining query was captured; the mview emitter owns them.
+    defining query was captured; the mview emitter owns them. For a
+    Paritas target a column keeps its Oracle type; keys, defaults and
+    partitions are written as for PostgreSQL.
     """
+    paritas = target is Target.PARITAS
     table_count = 0
     partition_count = 0
 
@@ -242,13 +248,23 @@ def emit_tables(
         date_cols = _date_columns(conn, owner, table)
         families = _column_families(conn, owner, table)
         for c in cols:
-            mapped = map_type(
-                c["data_type"],
-                c["data_length"],
-                c["data_precision"],
-                c["data_scale"],
-                c["char_length"],
-            )
+            if paritas:
+                mapped = map_paritas_type(
+                    c["data_type"],
+                    c["data_length"],
+                    c["data_precision"],
+                    c["data_scale"],
+                    c["char_length"],
+                    c["char_used"],
+                )
+            else:
+                mapped = map_type(
+                    c["data_type"],
+                    c["data_length"],
+                    c["data_precision"],
+                    c["data_scale"],
+                    c["char_length"],
+                )
             if mapped.pg_type is None:
                 residue.append(
                     Residue(
@@ -375,6 +391,23 @@ def emit_tables(
                                 " without it",
                             )
                         )
+                elif (
+                    paritas
+                    and extra["default_text"].replace(" ", "").upper() in _EMPTY_LOBS
+                ):
+                    # The PostgreSQL stand-in is an empty string, which
+                    # this target reads as NULL: not an empty LOB.
+                    residue.append(
+                        Residue(
+                            owner,
+                            f"{table}.{c['column_name']}",
+                            "note",
+                            "default "
+                            + extra["default_text"].strip()
+                            + " has no counterpart, and an empty string is"
+                            " NULL on this target; column emitted without it",
+                        )
+                    )
                 elif extra["default_text"].replace(" ", "").upper() in _EMPTY_LOBS:
                     suffix = (
                         " DEFAULT "
@@ -427,7 +460,7 @@ def emit_tables(
             and (c["data_type"] or "").upper() in ("VARCHAR2", "CHAR", "VARCHAR")
             and (c["column_name"] or "").upper() in kept_columns
         ]
-        if byte_sized and multibyte:
+        if byte_sized and multibyte and not paritas:
             residue.append(
                 Residue(
                     owner,
