@@ -284,6 +284,10 @@ def convert(
         Path,
         typer.Option(help="Where to write the residue report."),
     ] = Path("schema_residue.txt"),
+    target: Annotated[
+        str,
+        typer.Option(help="Kind of server the DDL is for: postgres or paritas."),
+    ] = "postgres",
 ) -> None:
     """Convert schema structure to PostgreSQL DDL, offline.
 
@@ -291,9 +295,16 @@ def convert(
     inventory's dictionary facts. Everything the converter cannot
     port faithfully lands in the residue report instead of the DDL.
     """
-    from pgrecon.convert import convert_schema, residue_report
+    from pgrecon.convert import Target, convert_schema, residue_report
 
-    result = convert_schema(db)
+    try:
+        kind = Target(target.lower())
+    except ValueError:
+        raise typer.BadParameter(
+            f"{target!r} is not a target; choose postgres or paritas",
+            param_hint="--target",
+        ) from None
+    result = convert_schema(db, kind)
     out.write_text(result.sql, encoding="utf-8", newline="\n")
     residue.write_text(residue_report(result.residue), encoding="utf-8", newline="\n")
     typer.echo(
