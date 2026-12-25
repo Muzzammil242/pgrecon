@@ -29,7 +29,7 @@ A statement about what a Paritas server does is one of two kinds:
 
 - measured - the statement was run against a Paritas server and the
   result was seen. Section 9 holds every measurement, numbered M1 to
-  M22, and a statement elsewhere in the note names the number.
+  M28, and a statement elsewhere in the note names the number.
 - `[not measured]` - it has not been run here. It is an assumption
   the design leans on, to be measured before anyone relies on it.
 
@@ -37,9 +37,10 @@ The behaviour of any construct on Paritas that this note does not
 mention is not yet measured here either.
 
 Statements about Oracle behaviour in this note come from pgrecon's
-existing rules and code. No new expected Oracle value is introduced
-here. Where a decision needs one, it is listed in section 8 for a run
-against Oracle Database 21c.
+existing rules and code. One expected Oracle value is added to them:
+`CAST(7.5 AS NUMBER)` is 7.5 on Oracle Database 21c. It was not run
+where this note was written. Where a decision needs another, it is
+listed in section 8 for a run against Oracle Database 21c.
 
 ## 3. Shape of the change in pgrecon
 
@@ -145,9 +146,9 @@ Consequences:
 ### 4.4 Conversion: what stays as it is for PostgreSQL
 
 Apart from the column types, the spelling of names (section 5, item
-1) and division (section 5, item 2), everything is written as for
-PostgreSQL in the first slice. These forms were applied to the
-server:
+1), division and a cast to `NUMBER` (section 5, item 2) and the
+units of section 4.5, everything is written as for PostgreSQL.
+These forms were applied to the server:
 
 | Oracle form | What is written | On Paritas |
 |---|---|---|
@@ -166,20 +167,61 @@ Whether Paritas would also take the Oracle form of each row is
 `[not measured]`. Until it is, the PostgreSQL form is the one known to
 apply.
 
-### 4.5 Conversion: later slices
+### 4.5 Conversion: what is kept as Oracle wrote it
 
-In the order they are worth doing, each only after measurement:
+For PostgreSQL every package and object type is residue, and so is a
+trigger that runs in an autonomous transaction. For a Paritas target
+these are written into the script as the Oracle source holds them:
 
-1. Stored code kept as Oracle source. For PostgreSQL every package and
-   object type is residue and each function is rewritten to plpgsql
-   behind a strict gate. For Paritas the unit text from ALL_SOURCE
-   could be emitted as it is. This is the largest gain and the largest
-   risk, because a unit that compiles can still behave differently.
-   Which PL/SQL constructs the server takes is `[not measured]`.
+| Oracle unit | What is written | On Paritas |
+|---|---|---|
+| Package specification and body | `CREATE OR REPLACE` and the source text, ended by `/` | created and called (M24, M28); see the refusals below |
+| Object type, with its body | the same; `TABLE OF` and `VARRAY` types too | created and used as column types (M25, M28) |
+| Trigger with `PRAGMA AUTONOMOUS_TRANSACTION` | the same, and `ALTER TABLE .. DISABLE TRIGGER` when Oracle had it disabled | created; the pragma was not known to the measured build (M26) |
+| Global temporary table | a plain table and a residue line, as for PostgreSQL | the Oracle form makes a table that lasts one session (M23) |
+
+Only two things are changed in a kept unit: `CREATE OR REPLACE` is put
+in front of the text, and the owner is taken out of the unit's header
+(and out of a trigger's `ON owner.table`), because the script creates
+everything in one schema. The body is not read.
+
+Order in the script: type specifications come before the tables, in
+the order their dependencies need, so that a column can be of a kept
+type. Package specifications, then type bodies, then package bodies
+come after the views and before the converted functions.
+
+A unit is declined, with a residue line, when its source is missing
+or wrapped, when it is code Oracle generated itself, when a type was
+changed by `ALTER TYPE` after it was created (its source then holds
+more than one statement), or when it uses a type that was itself
+declined.
+
+Limits of this slice:
+
+- A function, procedure, trigger or view that calls a kept package or
+  uses a kept type is still declined, as it is for PostgreSQL. The
+  residue line says the unit it leans on is kept.
+- A kept unit is not checked against what the server takes. A unit
+  the server refuses fails when the script is applied (section 5,
+  item 9).
+- A name qualified with the owner inside a kept body is left as
+  written.
+- A global temporary table is not passed through. The server takes
+  `CREATE GLOBAL TEMPORARY TABLE`, with a warning, and makes a table
+  that is gone when the creating session ends (M23). A script that
+  created it that way would leave nothing behind, so the table is
+  written as a plain table and the residue says why.
+
+Later slices, in the order they are worth doing, each only after
+measurement:
+
+1. Stand-alone functions, procedures and ordinary triggers kept as
+   Oracle source, and the callers of kept units. This is the largest
+   gain and the largest risk, because a unit that compiles can still
+   behave differently.
 2. Views, check conditions and column defaults kept as Oracle text
    instead of going through the PostgreSQL transpiler.
-3. Sequences with their Oracle options, global temporary tables and
-   grants: all `[not measured]`.
+3. Sequences with their Oracle options and grants: `[not measured]`.
 
 ### 4.6 Data load
 
@@ -245,10 +287,20 @@ applied with no error" proves for stored code on Paritas is
    held 216.54 where the source expression gives 215.54 (M11). The
    server divides every numeric type tried as Oracle does (M20), so
    for a Paritas target a division is written without a cast, and the
-   column then held 215.54 (M22). A cast the source itself wrote,
-   `CAST(x AS NUMBER)`, is still written `CAST(x AS DECIMAL)` and
-   rounds to a whole number there; see section 8. The other rewrites
-   are `[not measured]`.
+   column then held 215.54 (M22). A cast the source itself wrote has
+   the same trap. The parser reads `NUMBER`, `NUMERIC` and `DECIMAL`
+   as one type and the writer spells it `DECIMAL`, so `CAST(x AS
+   NUMBER)` used to reach the server as `CAST(x AS DECIMAL)` and
+   7.5 became 8. For a Paritas target a `NUMBER` written without
+   digits, `NUMBER(*)` included, is now written `NUMBER`, in a
+   view, a materialized view, a check condition, a default and an
+   index expression; the cast then kept 7.5, -7.5, 0.5 and a
+   38-digit whole number as they are (M27, M28). `NUMBER(p)` and
+   `NUMBER(p,s)` are written `DECIMAL(p)` and `DECIMAL(p, s)` as
+   before. A cast the source wrote as `DECIMAL` or `NUMERIC`
+   without digits stays `DECIMAL` and answers a whole number on
+   the server (M27); what Oracle answers for it is
+   `[not measured]`. The other rewrites are `[not measured]`.
 3. `EMPTY_CLOB()` and `EMPTY_BLOB()` defaults become `''` for
    PostgreSQL. On Paritas a column with `DEFAULT ''` stores NULL (M7),
    not an empty LOB, so for a Paritas target such a default is dropped
@@ -263,21 +315,46 @@ applied with no error" proves for stored code on Paritas is
    is refused, and one from a `bigint` column is accepted (M6).
    pgrecon writes `bigint` for an identity column and for the columns
    that reference it, so both sides agree.
-7. Stored code is still rewritten to plpgsql in the first slice. The
-   example's one function, a count over a NUMBER column, was created
-   and returned the right counts (M9, M10). Bodies that read VARCHAR2
-   and DATE columns, raise errors or use packages are
-   `[not measured]`.
+7. Stand-alone functions and procedures and ordinary triggers are
+   still rewritten to plpgsql. The example's one function, a count
+   over a NUMBER column, was created and returned the right counts
+   (M9, M10). Bodies that read VARCHAR2 and DATE columns or raise
+   errors are `[not measured]`.
 8. The script applied to the wrong server. A Paritas script applied to
    PostgreSQL fails at the first `VARCHAR2`; the guard is there to stop
    it before that. A PostgreSQL script applied to Paritas has no guard,
    and what its types become there is `[not measured]`.
+9. A kept unit the server refuses. The text of a package, a type or
+   an autonomous trigger goes into the script unread, so whatever
+   the server does not take fails at apply time and not before.
+   Section 6 lists what the measured build refused. The example's
+   package body is one such unit: it declares a collection of a
+   cursor's row type, the server refused the body, and the example
+   script now applies with that one error where it applied with
+   none while the package was residue (M28). A unit can also be
+   created and still not work: the autonomous trigger is created
+   with a compilation warning and fails when it fires (M26).
 
 ## 6. Other constructs
 
-Which Oracle constructs Paritas refuses, beyond the NVARCHAR2 column
-type (M4), is not yet measured here, so the assessment has no
-Paritas-only findings yet.
+The measured build refused these, each written as Oracle writes it.
+The assessment does not look for them yet, so it has no
+Paritas-only findings. What Oracle answers for the two marked lines
+is `[not measured]`; the others are forms Oracle's own
+documentation gives, and none of them was run on Oracle here.
+
+| Statement | The server's answer |
+|---|---|
+| `CREATE TABLE t (c NVARCHAR2(20))` | ORA-00902 (M4) |
+| `PRAGMA AUTONOMOUS_TRANSACTION;` in a trigger or a procedure | `WARNING: compilation error`, `HINT: type "autonomous_transaction" does not exist`; the unit is created and fails when used, with ORA-04098 for the trigger and ORA-06575 for the procedure (M26) |
+| `CREATE GLOBAL TEMPORARY TABLE .. ON COMMIT DELETE ROWS` | accepted with `WARNING: GLOBAL is deprecated in temporary table creation`; another session gets `relation .. does not exist` (M23) |
+| `l_row c%ROWTYPE;` and `TYPE t IS TABLE OF c%ROWTYPE;` where `c` is a cursor declared in the same block | `relation "c" does not exist`; an error for a package body, a compilation warning for a procedure, which then fails with ORA-06575 (M28) |
+| `CURSOR c RETURN emp%ROWTYPE;` in a package specification | `syntax error at or near "return"` (M24) |
+| `TYPE t_cur IS REF CURSOR;` in a package specification | `syntax error at or near "ref"` (M24) |
+| `ALTER TRIGGER t ENABLE;` | `syntax error at or near "ENABLE"`; `ALTER TABLE .. DISABLE TRIGGER t` works (M26) |
+| A type method that reads `addr.city`, an attribute of an attribute, without `SELF` | created; the call fails with `"addr"."city": invalid identifier`; `SELF.addr.city` works (M25) |
+| `SELECT pk.c_rate FROM dual`, a package constant read in SQL | `"pk"."c_rate": invalid identifier` (M24); Oracle `[not measured]` |
+| `CAST(7.5 AS DECIMAL)`, `AS NUMERIC`, `AS DEC`, `AS DECIMAL(*)` | 8 (M27); Oracle `[not measured]` |
 
 ## 7. First slice
 
@@ -297,6 +374,10 @@ One commit each, each with tests:
    M19.
 8. Names that need quotes in their Oracle spelling, and division
    without a cast: section 5, items 1 and 2.
+9. Packages, object types and autonomous triggers kept as Oracle
+   wrote them: section 4.5.
+10. A cast to `NUMBER` without digits written as `NUMBER`: section
+    5, item 2.
 
 ## 8. To be measured
 
@@ -307,7 +388,12 @@ On the Paritas server, still owed:
   day arithmetic, `DECODE`, and check conditions and defaults that
   hold expressions: section 5, item 2.
 - plpgsql bodies beyond a count: VARCHAR2 and DATE columns, raised
-  errors, packages.
+  errors.
+- An autonomous trigger on a build that knows the pragma: that the
+  row it writes stays when the firing statement is rolled back.
+- Kept units beyond the few of M24 to M28: a package that holds a
+  cursor variable, a pipelined function, a type with a map or order
+  method, a nested table stored with its own storage clause.
 - XML schemas, and a load through ora2pg.
 - A larger schema than the example. One small dump applying clean
   says little about what a real one meets.
@@ -319,9 +405,20 @@ On the Paritas server, still owed:
 
 Known and not yet fixed in the converter:
 
-- `CAST(x AS NUMBER)` in a view, check or default is written
-  `CAST(x AS DECIMAL)`, because the parser reads both as one type.
-  On Paritas that rounds to a whole number (M11).
+- A cast the source wrote as `DECIMAL` or `NUMERIC` without digits
+  is written `DECIMAL` and answers a whole number on Paritas (M27).
+  It is left so until Oracle's answer is measured.
+- `NUMBER(*,s)` in a cast is written `DECIMAL(*, s)`, for both
+  targets. `CAST(7.5 AS NUMBER(*,1))` as Oracle writes it returned
+  7.5 on Paritas (M27); the written form was not tried.
+- `TO_NUMBER(x)` is written `CAST(x AS DOUBLE PRECISION)`, for both
+  targets.
+- The callers of a kept package or type are declined (section 4.5).
+- A kept unit is not checked for what the server refuses (section
+  5, item 9), and a name qualified with the owner inside it is left
+  as written.
+- The inventory does not hold whether a global temporary table
+  keeps its rows to the end of the transaction or of the session.
 - A name that needs quotes on the target and stands unquoted in a
   stored code body is left as written (section 5, item 1).
 - The check for colliding names folds names as PostgreSQL does
@@ -337,6 +434,11 @@ note was written, so no expected value is given):
   The same inserts and selects are then run on Paritas and compared.
 - The default of a column declared `DEFAULT EMPTY_CLOB()` after an
   insert that omits it (empty LOB against NULL).
+- `CAST(v AS NUMBER)` for -7.5, 0.5, a 38-digit whole number and
+  NULL, and `CAST(7.5 AS DECIMAL)`, `CAST(7.5 AS NUMERIC)` and
+  `CAST(7.5 AS NUMBER(*))`. Only 7.5 for `CAST(7.5 AS NUMBER)` is
+  given (section 2).
+- `SELECT pk.c_rate FROM dual` for a constant of a package.
 
 ## 9. Measured on Paritas
 
@@ -344,7 +446,7 @@ Measured in December 2026 on a development build of Paritas 1.0.0,
 on both ports of one cluster, with the server's own `psql`, in a
 scratch schema that was dropped afterwards. "Accepted" means the
 statement returned no error; unless a line says more, nothing was
-read back. M10 to M22 were run on one of the two ports, in a UTF8
+read back. M10 to M28 were run on one of the two ports, in a UTF8
 database; "two-byte character" there means a letter that takes two
 bytes in UTF8.
 
@@ -510,3 +612,78 @@ bytes in UTF8.
   `nextval('"GROUP"')`. `SET ROLE` with the session's own role name
   quoted in upper case was accepted, and quoted in lower case failed
   with "does not exist".
+- M23. `CREATE GLOBAL TEMPORARY TABLE g (..) ON COMMIT DELETE ROWS`
+  was accepted with "WARNING: GLOBAL is deprecated in temporary table
+  creation". The table was usable in the session that created it. A
+  second session got "relation "g" does not exist".
+- M24. A package specification and body with a variable, a constant,
+  a record type, two subprograms of one name, an initialization block
+  and a variable that kept its value between calls in a session were
+  created and worked, also with the package name quoted in upper case
+  in both headers. A view and a function called a package function;
+  the function worked written as Oracle writes it and written in
+  plpgsql. In a specification `CURSOR c_emp RETURN emp%ROWTYPE;`
+  failed with "syntax error at or near "return"" and `TYPE t_cur IS
+  REF CURSOR;` with "syntax error at or near "ref"". `SELECT
+  pk1.c_rate FROM dual`, for a constant of the package, failed with
+  ""pk1"."c_rate": invalid identifier".
+- M25. An object type with a member function and a static function
+  and its body, a type `UNDER` a `NOT FINAL` type, a `TABLE OF
+  NUMBER` type and a `VARRAY(5) OF VARCHAR2(10)` type were created;
+  the last two answered `CREATE DOMAIN`. Tables with columns of the
+  object type, the varray and the nested table type were created
+  with no storage clause for the nested table. A row was inserted
+  with the type constructors and `c.addr.city` read the attribute
+  back. A method whose body read `addr.city`, an attribute of an
+  attribute, without `SELF` was created and failed when called with
+  ""addr"."city": invalid identifier"; with `SELF.addr.city` it
+  returned the value.
+- M26. A row trigger written as Oracle writes it was created and
+  fired. `ALTER TABLE acct DISABLE TRIGGER acct_aud` worked; `ALTER
+  TRIGGER acct_aud ENABLE` failed with "syntax error at or near
+  "ENABLE"". With `PRAGMA AUTONOMOUS_TRANSACTION;` in the declaration
+  part the trigger was created with "WARNING: compilation error" and
+  "HINT: type
+  "autonomous_transaction" does not exist", and the insert that
+  fired it failed with "ORA-04098: trigger .. is invalid and failed
+  re-validation". A procedure with the pragma was created with the
+  same warning and its call failed with ORA-06575. So on this build
+  an autonomous transaction was not run at all, and whether one
+  outlives a rollback is not measured.
+- M27. `CAST(v AS NUMBER)` returned 7.5 for 7.5, -7.5 for -7.5, 0.5
+  for 0.5, 12345678901234567890123456789012345678 for that number
+  and NULL for NULL. `CAST(7.5 AS NUMBER(*))` and `CAST(7.5 AS
+  NUMBER(*,1))` returned 7.5, `CAST(7.5 AS NUMBER(10,2))` 7.50 and
+  `CAST(7.5 AS FLOAT)` 7.5. `CAST(7.5 AS DECIMAL)`, `AS NUMERIC`, `AS
+  DEC`, `AS DECIMAL(*)`, `AS NUMBER(10)` and `AS INTEGER` returned 8;
+  `CAST(-7.5 AS DECIMAL)` returned -8 and `CAST(0.5 AS DECIMAL)` 1.
+- M28. Three sets of converted scripts were applied after the
+  changes of sections 4.5 and 5, item 2.
+  First, a script converted from an inventory with a package, an
+  object type with a body, a varray type, tables with columns of
+  those types and two autonomous triggers, one of them disabled in
+  Oracle: every statement was accepted, the triggers with the
+  warning of M26. A package function returned 80.0 for 100, a row
+  went in through the type constructors, a method of the type
+  returned the text worked out by hand, and `pg_trigger` showed one
+  trigger enabled and one disabled.
+  Second, five scripts, one for each value of M27, each with a view
+  that selects `CAST(v AS NUMBER)`, a check `CAST(net AS NUMBER) >
+  0.5`, an index on `CAST(net AS NUMBER)` and a view with the cast
+  written as `NUMBER`, `NUMBER(*)`, `NUMBER(10,2)` and `DECIMAL`:
+  every statement was accepted and the first view returned the five
+  values of M27 unchanged. For a stored 7.55 the second view
+  returned 7.55, 7.55, 7.55 and 8, and the check refused a row with
+  0.25.
+  Third, the example script of M9, which now holds the example's
+  package, its object type and its autonomous trigger: 38 statements
+  were accepted and one was refused. The package body failed with
+  "relation "c_regions" does not exist"; it declares `CURSOR
+  c_regions IS SELECT ..` and then `TYPE t_rows IS TABLE OF
+  c_regions%ROWTYPE`. Taken alone, a record variable declared
+  `c_regions%ROWTYPE` in a procedure gave the same message as a
+  compilation warning and the call failed with ORA-06575, while a
+  collection of a table's row type filled by `BULK COLLECT` worked.
+  The type's method returned 25 for 10 at a rate of 2.5, the
+  generated column held 215.54 as in M22, and a call into the
+  package failed with ORA-04067 because its body does not exist.
