@@ -29,7 +29,7 @@ A statement about what a Paritas server does is one of two kinds:
 
 - measured - the statement was run against a Paritas server and the
   result was seen. Section 9 holds every measurement, numbered M1 to
-  M9, and a statement elsewhere in the note names the number.
+  M19, and a statement elsewhere in the note names the number.
 - `[not measured]` - it has not been run here. It is an assumption
   the design leans on, to be measured before anyone relies on it.
 
@@ -103,25 +103,25 @@ type is kept as declared:
 | VARCHAR2(n BYTE or CHAR) | varchar(n) | VARCHAR2(n BYTE) or VARCHAR2(n CHAR) | accepted (M3) |
 | CHAR(n BYTE or CHAR) | char(n) | CHAR(n BYTE) or CHAR(n CHAR) | accepted (M3) |
 | NVARCHAR2(n) | varchar(n) | VARCHAR2(n CHAR), with a note | NVARCHAR2 refused (M4) |
-| NCHAR(n) | char(n) | CHAR(n CHAR), with a note | NCHAR `[not measured]` |
+| NCHAR(n) | char(n) | CHAR(n CHAR), with a note | NCHAR accepted, its width counted in bytes (M15) |
 | CLOB, NCLOB, BLOB | text, text, bytea | unchanged | accepted (M3) |
 | RAW(n) | bytea | RAW(n) | accepted (M3) |
-| LONG, LONG RAW | text, bytea | unchanged, with a note | accepted (M3); use in conditions `[not measured]` |
+| LONG, LONG RAW | text, bytea | unchanged | accepted (M3); usable in conditions (M16) |
 | DATE | timestamp(0), with a note | DATE, no note | accepted, keeps the time of day (M3) |
-| TIMESTAMP(n) | timestamp(n), 6 at most | TIMESTAMP(n), 6 at most | (6) accepted (M3); above 6 `[not measured]` |
-| TIMESTAMP(n) WITH TIME ZONE | timestamptz(n) | unchanged, with a note | accepted (M3); offset kept or not `[not measured]` |
+| TIMESTAMP(n) | timestamp(n), 6 at most | TIMESTAMP(n), 6 at most | (6) accepted (M3); above 6 rounded to 6 (M17) |
+| TIMESTAMP(n) WITH TIME ZONE | timestamptz(n) | unchanged, with a note | accepted (M3); instant kept, offset not (M18) |
 | TIMESTAMP(n) WITH LOCAL TIME ZONE | timestamptz(n), with a note | unchanged | accepted (M3) |
 | INTERVAL YEAR(n) TO MONTH | interval year to month | unchanged | accepted (M3) |
 | INTERVAL DAY(n) TO SECOND(m) | interval day to second(m) | unchanged, m 6 at most | accepted (M3) |
-| XMLTYPE | xml, with a note | XMLTYPE, with a note | accepted (M3); methods `[not measured]` |
+| XMLTYPE | xml, with a note | XMLTYPE, with a note | accepted (M3); method calls refused (M19) |
 | ROWID, UROWID, BFILE, SDO_GEOMETRY, user types | residue | residue | `[not measured]` |
 
 "Accepted" is a `CREATE TABLE` that returned no error. The notes the
-converter attaches to NCHAR, to LONG, to TIMESTAMP precision and
-offsets, and to XMLTYPE are about behaviour that is `[not measured]`.
-Each of them opens what it asks with "not yet checked on a Paritas
-server": they are things to check, not findings. The note on
-NVARCHAR2 states the refusal that was measured (M4).
+converter attaches to NVARCHAR2, to NCHAR, to TIMESTAMP precision and
+offsets, and to XMLTYPE state what was measured (M4, M15, M17, M18,
+M19). One thing in them is still open, XML schemas, and the XMLTYPE
+note says so with "not yet checked on a Paritas server". A LONG or
+LONG RAW column carries no note (M16).
 
 Consequences:
 
@@ -183,10 +183,23 @@ In the order they are worth doing, each only after measurement:
 ### 4.6 Data load
 
 Not changed in the first slice; `runbook` still writes PostgreSQL
-artifacts. A later `runbook --target paritas` needs these measured
-first, and all are `[not measured]`: `COPY` into the kept types, how
-date text in the data is read, whether an empty string in the data
-arrives as NULL, and whether ora2pg can load into the Oracle types.
+artifacts. What a later `runbook --target paritas` has to allow for:
+
+- Date text. `COPY` reads a DATE in the session's `nls_date_format`,
+  which was `YYYY-MM-DD` on the measured server. A value with a time
+  of day is refused until the session sets a format that has one, and
+  `COPY .. TO` writes a DATE in the same format, so with the default
+  it drops the time of day (M13). A load has to set the format first.
+- Empty strings. An unquoted empty CSV field arrives as NULL. A quoted
+  empty field arrives as a value of length 0 that is not NULL, which
+  an `INSERT` of `''` cannot make (M14). The data has to be written
+  with empty strings unquoted.
+- Byte widths hold: text that does not fit a `VARCHAR2(n BYTE)` in
+  bytes is refused by `COPY` (M15).
+- Rows are routed to date partitions by `COPY`, and identity and
+  generated columns can be left out of the column list (M13).
+
+Whether ora2pg can load into the Oracle types is `[not measured]`.
 
 ### 4.7 Validation
 
@@ -198,36 +211,47 @@ applied with no error" proves for stored code on Paritas is
 
 ## 5. What can break
 
-1. Quoted identifiers. pgrecon folds names to lower case and quotes a
-   name only when it must (`"order"`). On the measured cluster,
-   `identifier_case_switch` is `interchange` (M1) and a table created
-   as `"order"` is stored as `ORDER` (M5). How the application's own
-   `"ORDER"` is stored, and so whether the two meet, is
-   `[not measured]`, as is the list of words that need quoting. Until
-   then a Paritas script can carry a quoted name the application will
-   not find. Unquoted names were created and found without trouble
-   (M9). The first slice does not change identifier handling.
+1. Quoted identifiers, a known defect. pgrecon folds names to lower
+   case and quotes a name only when it must (`"order"`). On the
+   measured cluster `identifier_case_switch` is `interchange` (M1): a
+   quoted name in one case is stored in the other, and a mixed-case
+   name is stored as written (M12). So the table pgrecon creates as
+   `"order"` is not the one the application's `"ORDER"` looks for. A
+   table created as `"ORDER"`, the Oracle spelling, is found (M12).
+   For a Paritas target a name that needs quotes has to be written in
+   its Oracle spelling; the converter does not do that yet. Unquoted
+   names are created and found, also when the application quotes them
+   in upper case (M9, M12). Which words need quoting in Oracle mode
+   is `[not measured]`.
 2. Expressions written for PostgreSQL. Views, check conditions and
    defaults still pass through the PostgreSQL transpiler. Rewrites that
    make up for PostgreSQL semantics (NULL-safe `||`, day arithmetic as
    intervals, `DECODE` as `CASE`) run on a server in Oracle mode. The
-   example's views were accepted (M9); whether each rewritten form
-   gives Oracle's answer is `[not measured]`.
+   example's views returned the rows worked out by hand from the data
+   (M10). One rewrite is a known defect: the converter casts the
+   numerator of a division to `DECIMAL`, which on Paritas has no
+   fractional digits, so the example's generated column held 216.54
+   where the source expression gives 215.54 (M11). Division needs no
+   cast there. The other rewrites are `[not measured]`.
 3. `EMPTY_CLOB()` and `EMPTY_BLOB()` defaults become `''` for
    PostgreSQL. On Paritas a column with `DEFAULT ''` stores NULL (M7),
    not an empty LOB, so for a Paritas target such a default is dropped
    with a residue note instead.
-4. `TIMESTAMP WITH TIME ZONE`: whether the offset a value was written
-   with is kept is `[not measured]`. The converter warns about it.
-5. NVARCHAR2 and NCHAR columns land in the database character set.
+4. `TIMESTAMP WITH TIME ZONE`: the instant is kept, the offset a value
+   was written with is not; it reads back in the session time zone
+   (M18). The converter warns about it.
+5. NVARCHAR2 and NCHAR columns land in the database character set. A
+   column declared NCHAR(n) on the server would be n bytes wide (M15),
+   so the converter writes CHAR(n CHAR).
 6. A foreign key from a `NUMBER(10)` column to a `bigint` identity key
    is refused, and one from a `bigint` column is accepted (M6).
    pgrecon writes `bigint` for an identity column and for the columns
    that reference it, so both sides agree.
-7. Stored code is still rewritten to plpgsql in the first slice. A
-   function written with `LANGUAGE plpgsql` was created (M9); it was
-   not called, so a plpgsql body reading NUMBER, VARCHAR2 and DATE
-   columns is `[not measured]`.
+7. Stored code is still rewritten to plpgsql in the first slice. The
+   example's one function, a count over a NUMBER column, was created
+   and returned the right counts (M9, M10). Bodies that read VARCHAR2
+   and DATE columns, raise errors or use packages are
+   `[not measured]`.
 8. The script applied to the wrong server. A Paritas script applied to
    PostgreSQL fails at the first `VARCHAR2`; the guard is there to stop
    it before that. A PostgreSQL script applied to Paritas has no guard,
@@ -253,23 +277,29 @@ One commit each, each with tests:
 5. Date partition bounds as `TIMESTAMP` literals, found by section 9,
    M8.
 6. The pre-release warning `convert` prints for a Paritas target.
+7. The type notes of section 4.3 stated as what was measured, M15 to
+   M19.
 
 ## 8. To be measured
 
 On the Paritas server, still owed:
 
 - The guard run against a stock PostgreSQL (it must stop the script).
-- `"ORDER"` as the application writes it, against a table pgrecon
-  created as `"order"`, and which words need quoting in Oracle
-  mode.
-- Results, not only acceptance, of the transpiled views, checks and
-  defaults: section 5, item 2.
-- A plpgsql body run over NUMBER, VARCHAR2 and DATE columns with data.
-  One was created without error (M9); none was called.
-- Data load: `COPY` of ISO dates and of empty strings into the kept
-  types.
+- Which words need quoting in Oracle mode.
+- Results of the rewrites the example does not use: NULL-safe `||`,
+  day arithmetic, `DECODE`, and check conditions and defaults that
+  hold expressions: section 5, item 2.
+- plpgsql bodies beyond a count: VARCHAR2 and DATE columns, raised
+  errors, packages.
+- XML schemas, and a load through ora2pg.
 - A larger schema than the example. One small dump applying clean
   says little about what a real one meets.
+
+Found by measurement and not yet fixed in the converter:
+
+- The `DECIMAL` cast on a division gives a wrong value (M11).
+- A name that needs quotes is written in lower case, which the
+  application's upper-case spelling does not find (M12).
 
 On Oracle Database 21c (no Oracle server was available where this
 note was written, so no expected value is given):
@@ -288,7 +318,9 @@ Measured in December 2026 on a development build of Paritas 1.0.0,
 on both ports of one cluster, with the server's own `psql`, in a
 scratch schema that was dropped afterwards. "Accepted" means the
 statement returned no error; unless a line says more, nothing was
-read back.
+read back. M10 to M19 were run on one of the two ports, in a UTF8
+database; "two-byte character" there means a letter that takes two
+bytes in UTF8.
 
 - M1. On both ports `select version()` returned `PostgreSQL 18.7
   (Paritas Postgres Enterprise Server 1.0.0) on <host>, compiled by
@@ -335,3 +367,83 @@ read back.
   view, a materialized view, a plpgsql function, comments) applied
   with no error once M8 was fixed. Before the fix the 7 partition
   children failed and everything else applied.
+- M10. The example's tables were given rows: 4 departments and 5
+  employees, one without a department, in a three-level hierarchy.
+  The view with the outer join returned 5 rows with a NULL department
+  name for that employee. The `CONNECT BY` view returned the 5 rows
+  with depths 1, 2, 2, 2, 3 and the path `/KING/JONES/SCOTT` for the
+  deepest. The synonym view counted 5. The materialized view was
+  empty until `REFRESH MATERIALIZED VIEW`, then returned the two
+  department totals worked out by hand. The function returned 2, 2
+  and 0 for three departments. A row breaking the check constraint
+  and one breaking the foreign key were refused. A row that leaves
+  out the DATE column with `DEFAULT CURRENT_TIMESTAMP` got today's
+  date with a time of day. The identity column gave 1 and 2.
+- M11. The example's virtual column is `ROUND("NET_AMOUNT" * (1 +
+  "VAT_RATE" / 100), 2)` in the source. The converter writes `ROUND(
+  net_amount * (1 + CAST(vat_rate AS DECIMAL) / 100), 2)`. With 200.50
+  and 7.5 the column held 216.54. On the same server the expression
+  without the cast returned 215.54, `CAST(7.5 AS DECIMAL)` returned
+  8, `CAST(7.5 AS NUMBER)` returned 7.5, and `7 / 2` returned 3.5.
+- M12. A table created as `"order"` has `relname` `ORDER`; it was
+  found as `"order"` and not as `"ORDER"` or `"Order"`. A table
+  created as `"ORDER"` has `relname` `order`; it was found as
+  `"ORDER"` and not as `"order"`. The table created as unquoted `emp`
+  was found as `"EMP"` and not as `"emp"`. `"MixedCase"` was stored
+  and found only as written. Columns created as `"GROUP"`, `"Mixed"`
+  and `"lower"` were stored as `group`, `Mixed` and `LOWER`, and each
+  was found by the spelling it was created with. `"My Table"` and
+  `"A$B#1"` worked quoted; unquoted `a$b#1` was a syntax error.
+- M13. `SHOW nls_date_format` returned `YYYY-MM-DD`. `COPY` of the
+  text `2025-01-15 13:45:00` into a DATE column failed with
+  ORA-01830, and a date without a time loaded as midnight. After
+  `ALTER SESSION SET nls_date_format = 'YYYY-MM-DD HH24:MI:SS'` the
+  same file loaded with its time of day, as did a date without a time
+  in that file, and `COPY .. TO` wrote the DATE with its time. Under
+  the default format `COPY .. TO` wrote a DATE holding 13:45:10 as
+  `2025-01-15`. Four
+  rows copied into the date-partitioned table landed in the
+  partitions their dates belong to, among them 23:59:59 on the last
+  day of a partition and 00:00:00 on the first day of the next; a row
+  past the last bound was refused. A `COPY` that left the identity
+  and the generated column out of its column list filled both.
+- M14. `INSERT` of `''` into a VARCHAR2 column stored NULL. From a
+  CSV file an unquoted empty field stored NULL, and a quoted empty
+  field stored a value for which `IS NULL` is false and `LENGTH` is
+  0.
+- M15. A `VARCHAR2(10 BYTE)` column refused 11 one-byte characters
+  and 10 two-byte characters, and took 5 two-byte characters (`LENGTH`
+  5, `LENGTHB` 10). `CHAR(10 CHAR)` and `VARCHAR2(10 CHAR)` took 10
+  two-byte characters and refused 11. `NCHAR(10)`, `NCHAR` and
+  `NCLOB` were accepted as column types. The `NCHAR(10)` column took
+  10 one-byte characters and 5 two-byte ones, and refused 6 two-byte
+  ones with "value too long for type char(10 byte)".
+- M16. On a LONG column `=`, `LIKE`, `LENGTH`, `SUBSTR`, `UPPER`,
+  `||`, `GROUP BY`, `DISTINCT`, `ORDER BY` and `CREATE INDEX` all
+  worked, and a table with two LONG columns was accepted. On a LONG
+  RAW column `=` and `LENGTH` worked.
+- M17. `TIMESTAMP(9)` was accepted as a column type with a warning
+  that the effective number of fractional digits is 6. Written into
+  a `TIMESTAMP(6)` column, `.123456789` read back as `.123457`,
+  `.1234566` as `.123457`, `.1234555` as `.123456`, `.1234565` as
+  `.123456` and `.1234575` as `.123458`; `23:59:59.9999995` on 31
+  December read back as midnight on 1 January. `TO_TIMESTAMP` with
+  `FF9` gave the same as the literal. `INTERVAL DAY(2) TO SECOND(9)`
+  was accepted, and an interval literal with seven fractional digits
+  was rounded the same way.
+- M18. Into a `TIMESTAMP(6) WITH TIME ZONE` column, 10:00 at `+05:00`
+  and 10:00 at `-08:00` were written. With the session time zone at
+  UTC they read back as `05:00:00 +00:00` and `18:00:00 +00:00`.
+  With the session in a zone five hours behind UTC they read back as
+  `00:00:00 -05:00` and `13:00:00 -05:00`. A `WITH LOCAL TIME ZONE`
+  column showed the same instants in the session zone.
+- M19. An XMLTYPE column took `XMLType('<a>..</a>')` and a bare
+  string. The method calls `t.x.getStringVal()`, `t.x.getClobVal()`,
+  `t.x.extract(..)` and `t.x.existsNode(..)` failed with "cross-
+  database references are not implemented". `EXTRACT(x, path)`
+  returned the node, `EXTRACTVALUE(x, path)` its text and
+  `EXISTSNODE(x, path)` 1. `XMLTABLE(.. PASSING x ..)` and
+  `XMLSERIALIZE(CONTENT x ..)` failed because the argument is not of
+  type `xml`, and `XMLQUERY(.. PASSING x ..)` was a syntax error.
+  `XMLType('<a><b>')` and `XMLType('not xml')` were stored without an
+  error. `XMLELEMENT("row", ..)` produced an element named `ROW`.
