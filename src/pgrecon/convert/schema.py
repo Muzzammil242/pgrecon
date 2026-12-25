@@ -27,6 +27,7 @@ from pgrecon.convert.extras import (
 from pgrecon.convert.identifiers import ident as ident
 from pgrecon.convert.identifiers import writing_for
 from pgrecon.convert.indexes import _emit_indexes
+from pgrecon.convert.kept import emit_packages, emit_type_specs
 from pgrecon.convert.mviews import _emit_mviews, mview_queries
 from pgrecon.convert.namespace import NameRegistry
 from pgrecon.convert.residue import Residue as Residue
@@ -51,6 +52,9 @@ class Conversion:
     routines: int
     triggers: int
     mviews: int = 0
+    # Kept as Oracle wrote them; only a Paritas target has any.
+    packages: int = 0
+    types: int = 0
 
 
 def convert_schema(db: Path, target: Target = Target.POSTGRES) -> Conversion:
@@ -100,8 +104,22 @@ def _convert(conn: sqlite3.Connection, target: Target) -> Conversion:
     # convert as real materialized views right after their base
     # tables; constraints and triggers must decline them by name.
     mv_names = {name for (_, name) in mview_queries(conn)}
+    # A Paritas server has object types, so they go out as Oracle wrote
+    # them, ahead of the tables whose columns are of those types.
+    kept_types: frozenset[str] = frozenset()
+    if target is Target.PARITAS:
+        kept_types = emit_type_specs(conn, out, residue)
     table_count, partition_count = emit_tables(
-        conn, out, residue, emitted, dropped, names, mv_names, sequence_names, target
+        conn,
+        out,
+        residue,
+        emitted,
+        dropped,
+        names,
+        mv_names,
+        sequence_names,
+        target,
+        kept_types,
     )
     mview_count = _emit_mviews(conn, out, residue, emitted, dropped, set(), names)
 
@@ -118,6 +136,9 @@ def _convert(conn: sqlite3.Connection, target: Target) -> Conversion:
     synonym_count, synonym_names = _emit_synonyms(
         conn, out, residue, emitted, created_views, names
     )
+    package_count = 0
+    if target is Target.PARITAS:
+        package_count = emit_packages(conn, out, residue, kept_types)
     routine_count = _emit_code(
         conn,
         out,
@@ -177,6 +198,8 @@ def _convert(conn: sqlite3.Connection, target: Target) -> Conversion:
         routine_count,
         trigger_count,
         mview_count,
+        package_count,
+        len(kept_types),
     )
 
 

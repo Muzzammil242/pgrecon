@@ -19,7 +19,7 @@ from pgrecon.convert.namespace import NameRegistry
 from pgrecon.convert.partitions import _emit_partition_children, _partition_meta
 from pgrecon.convert.residue import Residue
 from pgrecon.convert.target import Target
-from pgrecon.convert.typemap import expression_family, map_type
+from pgrecon.convert.typemap import Mapped, expression_family, map_type
 from pgrecon.convert.typemap_paritas import map_paritas_type
 
 # Oracle identity columns store their backing sequence as the column
@@ -35,6 +35,17 @@ _SEQUENCE_DEFAULT = re.compile(
 # LOB initializers: an empty, non-null value of the target type.
 _EMPTY_LOBS = {"EMPTY_CLOB()": "''", "EMPTY_BLOB()": "''::bytea"}
 
+
+# Measured on a development build of Paritas, December 2026: the Oracle
+# statement is taken with a warning and makes a table that only the
+# session that ran it can see, so a script that kept the statement
+# would apply cleanly and leave no table behind.
+_TEMPORARY_ON_PARITAS = (
+    "global temporary table emitted as a plain table: the server takes"
+    " CREATE GLOBAL TEMPORARY TABLE but the table it makes is gone when"
+    " the session that created it ends, so the definition would not"
+    " outlive the script; per-session rows need a redesign"
+)
 
 _STRING_LITERAL = re.compile(r"^'((?:[^']|'')*)'$")
 
@@ -149,13 +160,16 @@ def emit_tables(
     skip_mviews: set[str] | None = None,
     sequence_names: set[str] | None = None,
     target: Target = Target.POSTGRES,
+    kept_types: frozenset[str] = frozenset(),
 ) -> tuple[int, int]:
     """Emit every table; returns (table_count, partition_count).
 
     Tables named in skip_mviews are materialized-view containers whose
     defining query was captured; the mview emitter owns them. For a
     Paritas target a column keeps its Oracle type; keys, defaults and
-    partitions are written as for PostgreSQL.
+    partitions are written as for PostgreSQL. kept_types names, in
+    upper case, the object and collection types already written out
+    for that target; a column of one of them keeps it.
     """
     paritas = target is Target.PARITAS
     table_count = 0
@@ -265,6 +279,8 @@ def emit_tables(
                     c["data_scale"],
                     c["char_length"],
                 )
+            if mapped.pg_type is None and (c["data_type"] or "").upper() in kept_types:
+                mapped = Mapped(ident(c["data_type"]))
             if mapped.pg_type is None:
                 residue.append(
                     Residue(
@@ -511,7 +527,9 @@ def emit_tables(
                     owner,
                     table,
                     "table",
-                    "global temporary table emitted as a plain table;"
+                    _TEMPORARY_ON_PARITAS
+                    if paritas
+                    else "global temporary table emitted as a plain table;"
                     " per-session semantics need pgtt or a redesign",
                 )
             )

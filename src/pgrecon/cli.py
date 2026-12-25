@@ -359,6 +359,11 @@ def convert(
         f" {result.synonyms} synonyms, {result.db_links} db links,"
         f" {result.routines} routines, {result.triggers} triggers)"
     )
+    if kind is Target.PARITAS:
+        typer.echo(
+            f"Kept as Oracle wrote them: {result.packages} packages,"
+            f" {result.types} object types"
+        )
     typer.echo(f"Wrote {residue} ({len(result.residue)} residue items)")
 
 

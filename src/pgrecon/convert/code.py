@@ -9,6 +9,7 @@ line, so the residue report reads as a work list, not an apology.
 
 import sqlite3
 
+from pgrecon.convert.identifiers import _for_paritas
 from pgrecon.convert.namespace import ROUTINES, NameRegistry
 from pgrecon.convert.plsql_rewrite import rewrite_unit
 from pgrecon.convert.residue import Residue
@@ -161,6 +162,15 @@ def _feature_gate(
     return reasons, notes
 
 
+def _package_reason(package: str) -> str:
+    if _for_paritas():
+        return (
+            f"calls into package {package}, which is kept as Oracle wrote"
+            " it; its callers are not converted yet"
+        )
+    return f"calls into package {package}; flatten the package first"
+
+
 def _call_gate(
     conn: sqlite3.Connection,
     owner: str,
@@ -194,10 +204,7 @@ def _call_gate(
                 edges.add(head)
                 continue
             if head in packages:
-                reasons.append(
-                    f"calls into package {head}; flatten the package"
-                    f" first (line {r['line']})"
-                )
+                reasons.append(f"{_package_reason(head)} (line {r['line']})")
             elif head in _CALL_REASONS:
                 reasons.append(f"{_CALL_REASONS[head]} (line {r['line']})")
             else:
@@ -208,10 +215,7 @@ def _call_gate(
         elif head == "DBMS_OUTPUT" and parts[1] in _DBMS_OUTPUT_SAFE:
             continue
         elif head in packages:
-            reasons.append(
-                f"calls into package {head}; flatten the package first"
-                f" (line {r['line']})"
-            )
+            reasons.append(f"{_package_reason(head)} (line {r['line']})")
         else:
             reasons.append(
                 f"calls {callee}; map it to a PostgreSQL equivalent"
@@ -258,9 +262,15 @@ def _dependency_gate(
                 " views are not converted"
             )
         elif ref_type in ("PACKAGE", "PACKAGE BODY"):
-            reasons.append(f"calls into package {ref_name}; flatten the package first")
+            reasons.append(_package_reason(ref_name))
         elif ref_type in ("TYPE", "TYPE BODY"):
-            reasons.append(f"uses object type {ref_name}, which has no counterpart")
+            if _for_paritas():
+                reasons.append(
+                    f"uses object type {ref_name}, which is kept as Oracle"
+                    " wrote it; its users are not converted yet"
+                )
+            else:
+                reasons.append(f"uses object type {ref_name}, which has no counterpart")
         elif ref_type in ("FUNCTION", "PROCEDURE"):
             edges.add(ref_name)
     return reasons, edges
@@ -287,7 +297,9 @@ def _emit_code(
     """Functions and procedures through the mechanical rewriter.
 
     Packages, triggers, and object types are never attempted: each
-    lands in the residue with what porting it actually takes.
+    lands in the residue with what porting it actually takes. For a
+    Paritas target the packages and object types were written out as
+    Oracle has them before this runs, so nothing is said of them here.
     """
     owners = {
         (r["owner"] or "").upper()
@@ -309,31 +321,33 @@ def _emit_code(
     }
     tables = {t.upper() for (_, t) in emitted}
 
-    for r in conn.execute(
-        "SELECT owner, name FROM objects WHERE type = 'PACKAGE' ORDER BY owner, name"
-    ):
-        residue.append(
-            Residue(
-                r["owner"],
-                r["name"],
-                "package",
-                "packages carry session state, overloads, and"
-                " initialization; flattening them is a redesign, not a"
-                " mechanical rewrite",
+    if not _for_paritas():
+        for r in conn.execute(
+            "SELECT owner, name FROM objects WHERE type = 'PACKAGE'"
+            " ORDER BY owner, name"
+        ):
+            residue.append(
+                Residue(
+                    r["owner"],
+                    r["name"],
+                    "package",
+                    "packages carry session state, overloads, and"
+                    " initialization; flattening them is a redesign, not a"
+                    " mechanical rewrite",
+                )
             )
-        )
-    for r in conn.execute(
-        "SELECT owner, name FROM objects WHERE type = 'TYPE' ORDER BY owner, name"
-    ):
-        residue.append(
-            Residue(
-                r["owner"],
-                r["name"],
-                "type",
-                "object types have no mechanical counterpart; redesign"
-                " as tables and functions",
+        for r in conn.execute(
+            "SELECT owner, name FROM objects WHERE type = 'TYPE' ORDER BY owner, name"
+        ):
+            residue.append(
+                Residue(
+                    r["owner"],
+                    r["name"],
+                    "type",
+                    "object types have no mechanical counterpart; redesign"
+                    " as tables and functions",
+                )
             )
-        )
 
     units = conn.execute(
         "SELECT owner, name, type, parse_mode, error_count, first_error"

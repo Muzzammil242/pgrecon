@@ -18,7 +18,13 @@ from pgrecon.convert.code import (
     _feature_gate,
     _unit_text,
 )
-from pgrecon.convert.identifiers import _fold_condition, fold_case, ident
+from pgrecon.convert.identifiers import (
+    _fold_condition,
+    _for_paritas,
+    fold_case,
+    ident,
+)
+from pgrecon.convert.kept import kept_statement
 from pgrecon.convert.namespace import ROUTINES, NameRegistry
 from pgrecon.convert.plsql_rewrite import (
     _apply,
@@ -145,6 +151,15 @@ def _function_name(trigger: str) -> str:
     return f"{slug}_fn"
 
 
+def _autonomous(conn: sqlite3.Connection, owner: str, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM plsql_features WHERE owner = ? AND name = ?"
+        " AND type = 'TRIGGER' AND feature = 'autonomous_transaction'",
+        (owner, name),
+    ).fetchone()
+    return row is not None
+
+
 def _emit_triggers(
     conn: sqlite3.Connection,
     out: list[str],
@@ -227,6 +242,48 @@ def _emit_triggers(
                     f"did not parse cleanly ({unit['first_error']}); port it by hand",
                 )
             )
+            continue
+        if _for_paritas() and _autonomous(conn, owner, name):
+            # A Paritas server has autonomous transactions, so the
+            # trigger goes out as Oracle wrote it; what its body calls
+            # is the server's to judge.
+            raw_table = by_upper.get((r["table_name"] or "").upper())
+            if raw_table is None:
+                residue.append(
+                    Residue(
+                        owner,
+                        name,
+                        "trigger",
+                        f"its table {(r['table_name'] or '').upper()} is not"
+                        " in the converted set",
+                    )
+                )
+                continue
+            statement, reason = kept_statement(conn, owner, name, "TRIGGER")
+            if statement is None:
+                residue.append(Residue(owner, name, "trigger", reason))
+                continue
+            if not names.claim(
+                name, "trigger", owner, residue, scope=f"trigger:{raw_table.upper()}"
+            ):
+                continue
+            out.append(statement)
+            if (r["status"] or "").upper() == "DISABLED":
+                out.append(
+                    f"ALTER TABLE {ident(raw_table)} DISABLE TRIGGER {ident(name)};"
+                )
+            out.append("")
+            residue.append(
+                Residue(
+                    owner,
+                    name,
+                    "note",
+                    "kept as Oracle wrote it, autonomous transaction"
+                    " included; check that the server build runs the"
+                    " pragma in a trigger",
+                )
+            )
+            count += 1
             continue
         reasons, notes = _feature_gate(conn, owner, name, "TRIGGER")
         call_reasons, _ = _call_gate(

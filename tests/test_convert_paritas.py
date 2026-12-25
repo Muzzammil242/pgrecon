@@ -555,3 +555,291 @@ def test_stored_case_is_what_the_catalog_holds() -> None:
         assert stored_case("App") == "App"
     assert stored_case("APP") == "app"
     assert stored_case("App") == "App"
+
+
+_PAY_SPEC = """PACKAGE hr.pay AS
+  g_calls NUMBER := 0;
+  FUNCTION net(p_gross NUMBER) RETURN NUMBER;
+END pay;
+"""
+_PAY_BODY = """PACKAGE BODY "HR"."PAY" AS
+  FUNCTION net(p_gross NUMBER) RETURN NUMBER IS
+  BEGIN
+    g_calls := g_calls + 1;
+    RETURN p_gross * 0.8;
+  END net;
+END pay;
+"""
+_SECRET_SPEC = "PACKAGE secret_pkg wrapped \na000000\n1\nabcd\n"
+_T_ADDR = "TYPE t_addr AS OBJECT (city VARCHAR2(30), zip VARCHAR2(10))\n"
+_T_TAGS = "TYPE t_tags AS VARRAY(5) OF VARCHAR2(10)\n"
+# Named to sort ahead of the type it is built on.
+_A_PERSON = """TYPE a_person AS OBJECT (
+  name VARCHAR2(30),
+  addr t_addr,
+  MEMBER FUNCTION label RETURN VARCHAR2
+)
+"""
+_A_PERSON_BODY = """TYPE BODY a_person AS
+  MEMBER FUNCTION label RETURN VARCHAR2 IS
+  BEGIN
+    RETURN self.name || ' of ' || self.addr.city;
+  END;
+END;
+"""
+_T_OLD = """TYPE t_old AS OBJECT
+  (id NUMBER(2))
+  NOT FINAL
+ALTER TYPE t_old
+ ADD ATTRIBUTE (parent_id NUMBER(2)) CASCADE
+"""
+_T_OLD_USER = "TYPE t_old_user AS OBJECT (old t_old)\n"
+_ACCT_AUD = """TRIGGER "HR"."ACCT_AUD"
+AFTER INSERT ON hr.acct
+FOR EACH ROW
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO acct_log VALUES (:new.id, 'on hr.acct');
+  COMMIT;
+END;
+"""
+_ACCT_OFF = """TRIGGER acct_off
+BEFORE DELETE ON acct
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO acct_log VALUES (0, 'del');
+  COMMIT;
+END;
+"""
+_NET_OF = """FUNCTION net_of(p NUMBER) RETURN NUMBER IS
+BEGIN
+  RETURN pay.net(p);
+END;
+"""
+
+
+@pytest.fixture
+def kept_db(tmp_path: Path) -> Path:
+    from pgrecon.inventory.loader import _analyze_plsql
+
+    db = tmp_path / "inv.db"
+    conn = open_db(db)
+    conn.executescript(
+        """
+        INSERT INTO tables (owner, table_name, temporary) VALUES
+          ('HR', 'ACCT', 'N'), ('HR', 'ACCT_LOG', 'N'), ('HR', 'CUST', 'N'),
+          ('HR', 'WORK_ROWS', 'Y');
+        INSERT INTO columns
+          (owner, table_name, column_name, position, data_type,
+           data_length, data_precision, data_scale, nullable,
+           char_length, char_used) VALUES
+          ('HR', 'ACCT', 'ID',  1, 'NUMBER', 22, 6, 0, 'N', 0, NULL),
+          ('HR', 'ACCT_LOG', 'ID',  1, 'NUMBER', 22, 6, 0, 'Y', 0, NULL),
+          ('HR', 'ACCT_LOG', 'NOTE', 2, 'VARCHAR2', 40, NULL, NULL, 'Y', 40, 'B'),
+          ('HR', 'CUST', 'ID',   1, 'NUMBER', 22, 6, 0, 'N', 0, NULL),
+          ('HR', 'CUST', 'ADDR', 2, 'T_ADDR', 1, NULL, NULL, 'Y', 0, NULL),
+          ('HR', 'CUST', 'TAGS', 3, 'T_TAGS', 1, NULL, NULL, 'Y', 0, NULL),
+          ('HR', 'CUST', 'OLD',  4, 'T_OLD', 1, NULL, NULL, 'Y', 0, NULL),
+          ('HR', 'WORK_ROWS', 'ID', 1, 'NUMBER', 22, 6, 0, 'Y', 0, NULL);
+        INSERT INTO triggers VALUES
+          ('HR', 'ACCT_AUD', 'AFTER EACH ROW', 'INSERT', 'ACCT', 'ENABLED'),
+          ('HR', 'ACCT_OFF', 'BEFORE STATEMENT', 'DELETE', 'ACCT', 'DISABLED');
+        INSERT INTO dependencies VALUES
+          ('HR', 'A_PERSON', 'TYPE', 'HR', 'T_ADDR', 'TYPE'),
+          ('HR', 'T_OLD_USER', 'TYPE', 'HR', 'T_OLD', 'TYPE'),
+          ('HR', 'NET_OF', 'FUNCTION', 'HR', 'PAY', 'PACKAGE');
+        """
+    )
+    units = [
+        ("PAY", "PACKAGE", _PAY_SPEC),
+        ("PAY", "PACKAGE BODY", _PAY_BODY),
+        ("SECRET_PKG", "PACKAGE", _SECRET_SPEC),
+        ("T_ADDR", "TYPE", _T_ADDR),
+        ("T_TAGS", "TYPE", _T_TAGS),
+        ("A_PERSON", "TYPE", _A_PERSON),
+        ("A_PERSON", "TYPE BODY", _A_PERSON_BODY),
+        ("T_OLD", "TYPE", _T_OLD),
+        ("T_OLD_USER", "TYPE", _T_OLD_USER),
+        ("ACCT_AUD", "TRIGGER", _ACCT_AUD),
+        ("ACCT_OFF", "TRIGGER", _ACCT_OFF),
+        ("NET_OF", "FUNCTION", _NET_OF),
+    ]
+    for name, otype, text in units:
+        conn.execute(
+            "INSERT INTO objects (owner, name, type, status)"
+            " VALUES ('HR', ?, ?, 'VALID')",
+            (name, otype),
+        )
+        for i, line in enumerate(text.splitlines(keepends=True), start=1):
+            conn.execute(
+                "INSERT INTO source (owner, name, type, line, text)"
+                " VALUES ('HR', ?, ?, ?, ?)",
+                (name, otype, i, line),
+            )
+    _analyze_plsql(conn)
+    conn.commit()
+    conn.close()
+    return db
+
+
+def _reasons(result: object, name: str) -> list[str]:
+    return [r.reason for r in result.residue if r.object_name == name]  # type: ignore[attr-defined]
+
+
+def test_paritas_keeps_a_package_as_oracle_wrote_it(kept_db: Path) -> None:
+    # Measured on a development build of Paritas, December 2026: a
+    # package specification and body in Oracle's own words, each closed
+    # by a line holding a slash, are created and keep session state.
+    result = convert_schema(kept_db, Target.PARITAS)
+    spec = (
+        "CREATE OR REPLACE PACKAGE pay AS\n"
+        "  g_calls NUMBER := 0;\n"
+        "  FUNCTION net(p_gross NUMBER) RETURN NUMBER;\n"
+        "END pay;\n/\n"
+    )
+    body = 'CREATE OR REPLACE PACKAGE BODY "PAY" AS\n  FUNCTION net('
+    assert spec in result.sql
+    assert body in result.sql
+    assert "    RETURN p_gross * 0.8;\n  END net;\nEND pay;\n/\n" in result.sql
+    assert result.sql.index(spec) < result.sql.index(body)
+    assert result.sql.index("CREATE TABLE acct ") < result.sql.index(spec)
+    assert result.packages == 1
+    assert _reasons(result, "PAY") == []
+    # A wrapped unit has no words to keep.
+    assert _reasons(result, "SECRET_PKG") == [
+        "its source is wrapped; the server needs the readable source"
+    ]
+    assert "secret_pkg" not in result.sql
+    # A caller is not rewritten yet, and is told why in this target's
+    # terms.
+    assert _reasons(result, "NET_OF") == [
+        "calls into package PAY, which is kept as Oracle wrote it;"
+        " its callers are not converted yet (line 3);"
+        " calls into package PAY, which is kept as Oracle wrote it;"
+        " its callers are not converted yet"
+    ]
+
+
+def test_paritas_keeps_object_types_as_oracle_wrote_them(kept_db: Path) -> None:
+    # Measured on a development build of Paritas, December 2026: object
+    # types, varrays and nested table types are created from Oracle's
+    # statement, a type body too, and a table column may be of one.
+    result = convert_schema(kept_db, Target.PARITAS)
+    addr = (
+        "CREATE OR REPLACE TYPE t_addr AS OBJECT"
+        " (city VARCHAR2(30), zip VARCHAR2(10))\n/\n"
+    )
+    person = "CREATE OR REPLACE TYPE a_person AS OBJECT (\n"
+    body = "CREATE OR REPLACE TYPE BODY a_person AS\n"
+    for statement in (addr, person, body):
+        assert statement in result.sql
+    assert "CREATE OR REPLACE TYPE t_tags AS VARRAY(5) OF VARCHAR2(10)\n/\n" in (
+        result.sql
+    )
+    # A type goes out after the type it is built on, whatever the names,
+    # ahead of the tables, and its body after every specification.
+    sql = result.sql
+    assert sql.index(addr) < sql.index(person) < sql.index("CREATE TABLE cust (")
+    assert sql.index("CREATE OR REPLACE PACKAGE pay") < sql.index(body)
+    assert "    addr t_addr,\n    tags t_tags\n" in sql
+    assert result.types == 3
+    # A type changed by ALTER TYPE holds more than one statement, so it
+    # is left to a person, and so is what is built on it.
+    assert _reasons(result, "T_OLD") == [
+        "it was changed by ALTER TYPE after it was created, so its source"
+        " holds more than one statement; write the present definition by hand"
+    ]
+    assert _reasons(result, "T_OLD_USER") == ["it uses type T_OLD, which was not kept"]
+    assert "t_old" not in sql.lower()
+    assert [r.kind for r in result.residue if r.object_name == "CUST.OLD"] == ["column"]
+
+
+def test_paritas_keeps_an_autonomous_trigger_as_oracle_wrote_it(
+    kept_db: Path,
+) -> None:
+    # The Oracle form of a trigger was measured on a development build
+    # of Paritas, December 2026; that build did not run the pragma, so
+    # the autonomous part is not measured.
+    result = convert_schema(kept_db, Target.PARITAS)
+    trigger = (
+        'CREATE OR REPLACE TRIGGER "ACCT_AUD"\n'
+        "AFTER INSERT ON acct\n"
+        "FOR EACH ROW\n"
+        "DECLARE\n"
+        "  PRAGMA AUTONOMOUS_TRANSACTION;\n"
+        "BEGIN\n"
+        "  INSERT INTO acct_log VALUES (:new.id, 'on hr.acct');\n"
+        "  COMMIT;\n"
+        "END;\n/\n"
+    )
+    assert trigger in result.sql
+    assert _reasons(result, "ACCT_AUD") == [
+        "kept as Oracle wrote it, autonomous transaction included;"
+        " check that the server build runs the pragma in a trigger"
+    ]
+    # A disabled trigger is created and then switched off.
+    assert (
+        "INSERT INTO acct_log VALUES (0, 'del');\n  COMMIT;\nEND;\n/\n"
+        "ALTER TABLE acct DISABLE TRIGGER acct_off;\n"
+    ) in result.sql
+    assert result.triggers == 2
+
+
+def test_paritas_global_temporary_table_stays_a_plain_table(kept_db: Path) -> None:
+    # Measured on a development build of Paritas, December 2026: CREATE
+    # GLOBAL TEMPORARY TABLE ... ON COMMIT DELETE ROWS is taken with
+    # "WARNING:  GLOBAL is deprecated in temporary table creation" and
+    # a second session answers "relation ... does not exist". Keeping
+    # the statement would leave no table behind, so it is not kept.
+    result = convert_schema(kept_db, Target.PARITAS)
+    assert "CREATE TABLE work_rows (\n    id NUMBER(6)\n);" in result.sql
+    assert "TEMPORARY" not in result.sql.upper()
+    assert _reasons(result, "WORK_ROWS") == [
+        "global temporary table emitted as a plain table: the server takes"
+        " CREATE GLOBAL TEMPORARY TABLE but the table it makes is gone when"
+        " the session that created it ends, so the definition would not"
+        " outlive the script; per-session rows need a redesign"
+    ]
+
+
+def test_postgres_still_declines_what_paritas_keeps(kept_db: Path) -> None:
+    before = convert_schema(kept_db)
+    assert "PACKAGE" not in before.sql
+    assert "CREATE OR REPLACE TYPE" not in before.sql
+    assert "AUTONOMOUS" not in before.sql
+    assert (before.packages, before.types, before.triggers) == (0, 0, 0)
+    assert _reasons(before, "PAY") == [
+        "packages carry session state, overloads, and initialization;"
+        " flattening them is a redesign, not a mechanical rewrite"
+    ]
+    assert _reasons(before, "T_ADDR") == [
+        "object types have no mechanical counterpart; redesign as tables and functions"
+    ]
+    assert _reasons(before, "ACCT_AUD") == [
+        "runs an autonomous transaction; redesign with dblink or a queue (line 5)"
+    ]
+    assert _reasons(before, "WORK_ROWS") == [
+        "global temporary table emitted as a plain table; per-session"
+        " semantics need pgtt or a redesign"
+    ]
+    assert _reasons(before, "NET_OF") == [
+        "calls into package PAY; flatten the package first (line 3);"
+        " calls into package PAY; flatten the package first"
+    ]
+    assert [r.kind for r in before.residue if r.object_name == "CUST.ADDR"] == [
+        "column"
+    ]
+    convert_schema(kept_db, Target.PARITAS)
+    assert convert_schema(kept_db) == before
+
+
+def test_cli_counts_what_was_kept(kept_db: Path, tmp_path: Path) -> None:
+    args = _convert_args(kept_db, tmp_path)
+    kept = runner.invoke(app, [*args, "--target", "paritas"])
+    assert kept.exit_code == 0
+    assert "Kept as Oracle wrote them: 1 packages, 3 object types" in kept.output
+    plain = runner.invoke(app, args)
+    assert plain.exit_code == 0
+    assert "Kept as Oracle wrote them" not in plain.output
