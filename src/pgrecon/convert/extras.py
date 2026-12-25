@@ -3,7 +3,7 @@
 import re
 import sqlite3
 
-from pgrecon.convert.identifiers import fold_case, ident
+from pgrecon.convert.identifiers import ident, stored_case
 from pgrecon.convert.namespace import NameRegistry
 from pgrecon.convert.residue import Residue
 
@@ -318,16 +318,17 @@ def _emit_grants(
     tables = {t.upper() for (_, t) in emitted}
     sequences = {s.upper() for s in sequence_names}
     known = tables | matviews | created_views | sequences
-    grantees = sorted(
-        {
-            fold_case(r["grantee"] or "")
-            for r in rows
-            if (r["grantee"] or "").upper() != "PUBLIC"
-            and (r["table_name"] or "").upper() in known
-        }
-    )
-    for grantee in grantees:
-        role = ident(grantee)
+    # Keyed by the spelling the server's catalog holds, which is what
+    # the pg_roles lookup compares; the role is written from the
+    # catalog spelling Oracle gave.
+    grantees = {
+        stored_case(r["grantee"] or ""): r["grantee"] or ""
+        for r in rows
+        if (r["grantee"] or "").upper() != "PUBLIC"
+        and (r["table_name"] or "").upper() in known
+    }
+    for grantee, raw_grantee in sorted(grantees.items()):
+        role = ident(raw_grantee)
         quoted = grantee.replace("'", "''")
         out.append(
             "DO $$ BEGIN\n"

@@ -25,6 +25,7 @@ from pgrecon.convert.extras import (
     _emit_synonyms,
 )
 from pgrecon.convert.identifiers import ident as ident
+from pgrecon.convert.identifiers import writing_for
 from pgrecon.convert.indexes import _emit_indexes
 from pgrecon.convert.mviews import _emit_mviews, mview_queries
 from pgrecon.convert.namespace import NameRegistry
@@ -56,7 +57,8 @@ def convert_schema(db: Path, target: Target = Target.POSTGRES) -> Conversion:
     conn = sqlite3.connect(db)
     conn.row_factory = sqlite3.Row
     try:
-        return _convert(conn, target)
+        with writing_for(target):
+            return _convert(conn, target)
     finally:
         conn.close()
 

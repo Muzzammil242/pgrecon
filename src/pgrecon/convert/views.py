@@ -14,6 +14,7 @@ from pgrecon.convert.identifiers import (
     _fold_identifiers,
     _trunc_unit_guard,
     ident,
+    spelled,
 )
 from pgrecon.convert.namespace import NameRegistry
 from pgrecon.convert.residue import Residue
@@ -351,8 +352,8 @@ def _connect_by_view(
             "PRIOR over an expression has no mechanical translation;"
             " rewrite the condition by hand"
         )
-    parent_col = ident(prior_inner.name)
-    child_col = ident(plains[0].name)
+    parent_col = spelled(prior_inner.this)
+    child_col = spelled(plains[0].this)
     source_tables = list(select.find_all(exp.Table))
     if families is not None and len(source_tables) == 1:
         # Oracle compares NUMBER with VARCHAR2 by converting one side;
@@ -383,15 +384,15 @@ def _connect_by_view(
         alias = None
         inner = proj
         if isinstance(proj, exp.Alias):
-            alias = proj.alias
+            alias = spelled(proj.args["alias"])
             inner = proj.this
         if isinstance(inner, exp.Column) and inner.name.lower() == "level":
             name = alias or "level"
             base_items.append("1")
-            rec_items.append(f"h.{ident(name)} + 1")
+            rec_items.append(f"h.{name} + 1")
         elif isinstance(inner, exp.Column):
-            name = alias or inner.name
-            column = ident(inner.name)
+            column = spelled(inner.this)
+            name = alias or column
             base_items.append(column)
             rec_items.append(f"c.{column}")
         elif (
@@ -403,10 +404,10 @@ def _connect_by_view(
             and inner.expressions[1].is_string
         ):
             name = alias or "path"
-            column = ident(inner.expressions[0].name)
+            column = spelled(inner.expressions[0].this)
             separator = str(inner.expressions[1].this).replace("'", "''")
             base_items.append(f"concat('{separator}', {column})")
-            rec_items.append(f"concat(h.{ident(name)}, '{separator}', c.{column})")
+            rec_items.append(f"concat(h.{name}, '{separator}', c.{column})")
         else:
             return None, (
                 f"projection {proj.sql(dialect='oracle')} is beyond plain"
@@ -416,7 +417,6 @@ def _connect_by_view(
         names.append(name)
     if declared and len(declared) == len(names):
         names = list(declared)
-    names = [ident(n) for n in names]
 
     tables = list(select.find_all(exp.Table))
     if len(tables) != 1:
@@ -424,7 +424,7 @@ def _connect_by_view(
             "CONNECT BY over more than one table has no mechanical"
             " translation; rewrite the query by hand"
         )
-    source = ident(tables[0].name)
+    source = spelled(tables[0].this)
 
     key = "pgr_key"
     while key in names:
@@ -575,7 +575,10 @@ def _emit_views(
             if tree.find(exp.Connect) is not None:
                 folded = _fold_identifiers(tree)
                 declared = (
-                    [e.name for e in folded.this.expressions]
+                    [
+                        spelled(e if isinstance(e, exp.Identifier) else e.this)
+                        for e in folded.this.expressions
+                    ]
                     if isinstance(folded.this, exp.Schema)
                     else []
                 )

@@ -5,6 +5,12 @@ from typer.testing import CliRunner
 
 from pgrecon.cli import app
 from pgrecon.convert import Target, classify_server, convert_schema
+from pgrecon.convert.identifiers import (
+    ident,
+    ident_written,
+    stored_case,
+    writing_for,
+)
 from pgrecon.convert.typemap import map_type
 from pgrecon.convert.typemap_paritas import map_paritas_type
 from pgrecon.inventory import open_db
@@ -350,3 +356,187 @@ def test_paritas_date_partition_bounds_are_timestamp_literals(
     plain = convert_schema(sales_db).sql
     assert "FROM (MINVALUE) TO ('2025-01-01 00:00:00');" in plain
     assert "TIMESTAMP '" not in plain
+
+
+@pytest.fixture
+def names_db(tmp_path: Path) -> Path:
+    """A table named with a reserved word, columns that need quotes on
+    one target or both, a lower-case column, and expressions that
+    divide."""
+    db = tmp_path / "inv.db"
+    conn = open_db(db)
+    conn.executescript(
+        """
+        INSERT INTO objects (owner, name, type) VALUES
+          ('HR', 'ORDER', 'TABLE'), ('HR', 'MixedDept', 'TABLE'),
+          ('HR', 'V_ORDER', 'VIEW'), ('HR', 'V_TREE', 'VIEW');
+        INSERT INTO tables (owner, table_name, temporary) VALUES
+          ('HR', 'ORDER', 'N'), ('HR', 'MixedDept', 'N');
+        INSERT INTO columns
+          (owner, table_name, column_name, position, data_type,
+           data_length, data_precision, data_scale, nullable,
+           char_length, char_used) VALUES
+          ('HR', 'ORDER', 'ID',    1, 'NUMBER',   22, 10, 0, 'N', 0, NULL),
+          ('HR', 'ORDER', 'LEFT',  2, 'NUMBER',   22, 8, 2, 'Y', 0, NULL),
+          ('HR', 'ORDER', 'NET',   3, 'NUMBER',   22, 10, 2, 'Y', 0, NULL),
+          ('HR', 'ORDER', 'RATE',  4, 'NUMBER',   22, 5, 2, 'Y', 0, NULL),
+          ('HR', 'ORDER', 'note',  5, 'VARCHAR2', 20, NULL, NULL, 'Y', 20, 'B'),
+          ('HR', 'ORDER', 'GROSS', 6, 'NUMBER',   22, NULL, NULL, 'Y', 0, NULL),
+          ('HR', 'MixedDept', 'ID',    1, 'NUMBER', 22, 10, 0, 'N', 0, NULL),
+          ('HR', 'MixedDept', 'LIMIT', 2, 'NUMBER', 22, 5,  0, 'Y', 0, NULL);
+        INSERT INTO column_defaults
+          (owner, table_name, column_name, default_text, virtual, truncated)
+          VALUES ('HR', 'ORDER', 'GROSS', '"NET"*(1+"RATE"/100)', 'YES', 0);
+        INSERT INTO constraints (owner, constraint_name, table_name, type) VALUES
+          ('HR', 'ORDER_PK', 'ORDER', 'P'),
+          ('HR', 'ORDER_CK', 'ORDER', 'C');
+        INSERT INTO constraint_columns
+          (owner, constraint_name, column_name, position)
+          VALUES ('HR', 'ORDER_PK', 'ID', 1);
+        INSERT INTO check_conditions
+          (owner, constraint_name, condition, truncated)
+          VALUES ('HR', 'ORDER_CK', '"LEFT" / 2 > 0', 0);
+        INSERT INTO indexes (owner, index_name, table_name, index_type,
+                             uniqueness, generated) VALUES
+          ('HR', 'ORDER_NOTE_IX', 'ORDER', 'NORMAL', 'NONUNIQUE', 'N'),
+          ('HR', 'ORDER_HALF_IX', 'ORDER', 'FUNCTION-BASED NORMAL',
+           'NONUNIQUE', 'N');
+        INSERT INTO index_columns (owner, index_name, column_name, position)
+          VALUES ('HR', 'ORDER_NOTE_IX', 'note', 1),
+                 ('HR', 'ORDER_HALF_IX', 'SYS_NC00007$', 1);
+        INSERT INTO index_expressions
+          (owner, index_name, position, expression, truncated)
+          VALUES ('HR', 'ORDER_HALF_IX', 1, '"NET"/2', 0);
+        INSERT INTO table_comments (owner, table_name, comments)
+          VALUES ('HR', 'ORDER', 'Sales orders');
+        INSERT INTO column_comments (owner, table_name, column_name, comments)
+          VALUES ('HR', 'ORDER', 'note', 'Free text');
+        INSERT INTO grants (grantee, owner, table_name, privilege, grantable)
+          VALUES ('APP_RO', 'HR', 'ORDER', 'SELECT', 'NO'),
+                 ('reader', 'HR', 'MixedDept', 'SELECT', 'NO');
+        INSERT INTO ddl (owner, name, type, ddl, parse_ok, parse_quality) VALUES
+          ('HR', 'V_ORDER', 'VIEW',
+           'CREATE OR REPLACE VIEW "HR"."V_ORDER" ("ID", "Share", "LIMIT") AS'
+           || ' SELECT o."ID", o."NET" / o."LEFT", o."note"'
+           || ' FROM "HR"."ORDER" o WHERE o.rate / 100 < 1', 1, 'full'),
+          ('HR', 'V_TREE', 'VIEW',
+           'CREATE OR REPLACE VIEW "HR"."V_TREE" AS SELECT "ID", "LIMIT",'
+           || ' LEVEL AS "Depth" FROM "HR"."MixedDept"'
+           || ' START WITH "LIMIT" / 2 > 1 CONNECT BY PRIOR "ID" = "LIMIT"',
+           1, 'full');
+        """
+    )
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_paritas_writes_quoted_names_in_their_oracle_spelling(
+    names_db: Path,
+) -> None:
+    # Measured on a Paritas server: a table created as "order" is not
+    # found by "ORDER", the spelling an application written for Oracle
+    # sends, and one created as "ORDER" is.
+    result = convert_schema(names_db, Target.PARITAS)
+    sql = result.sql
+    assert 'CREATE TABLE "ORDER" (' in sql
+    assert '    "LEFT" NUMBER(8,2)' in sql
+    assert '    "note" VARCHAR2(20 BYTE)' in sql
+    assert "    net NUMBER(10,2)" in sql
+    assert 'ALTER TABLE "ORDER" ADD CONSTRAINT order_pk PRIMARY KEY (id);' in sql
+    assert 'CREATE INDEX order_note_ix ON "ORDER" ("note");' in sql
+    assert "COMMENT ON TABLE \"ORDER\" IS 'Sales orders';" in sql
+    assert 'COMMENT ON COLUMN "ORDER"."note" IS \'Free text\';' in sql
+    assert 'GRANT SELECT ON "ORDER" TO app_ro;' in sql
+    assert 'CREATE TABLE "MixedDept" (' in sql
+    assert '    "LIMIT" NUMBER(5)' in sql
+    for wrong in ('"order"', '"left"', '"limit"', '"NOTE"', " note "):
+        assert wrong not in sql
+    assert not [r for r in result.residue if r.kind != "note"]
+
+
+def test_paritas_views_spell_names_as_the_tables_do(names_db: Path) -> None:
+    sql = convert_schema(names_db, Target.PARITAS).sql
+    assert 'CREATE OR REPLACE VIEW v_order (\n  id,\n  "Share",\n  "LIMIT"\n)' in sql
+    assert '  o."note"\nFROM "ORDER" AS o' in sql
+    assert 'WITH RECURSIVE hierarchy (id, "LIMIT", "Depth", pgr_key) AS (' in sql
+    assert '  SELECT c.id, c."LIMIT", h."Depth" + 1, c.id' in sql
+    assert '  JOIN hierarchy AS h ON c."LIMIT" = h.pgr_key' in sql
+
+
+def test_paritas_role_check_uses_the_stored_spelling(names_db: Path) -> None:
+    # Measured on a Paritas server with its own login role: a quoted
+    # upper-case role name finds the role stored in lower case, and
+    # a quoted lower-case one does not.
+    sql = convert_schema(names_db, Target.PARITAS).sql
+    assert "WHERE rolname = 'app_ro') THEN\n    CREATE ROLE app_ro;" in sql
+    assert "WHERE rolname = 'READER') THEN\n    CREATE ROLE \"reader\";" in sql
+    assert 'GRANT SELECT ON "MixedDept" TO "reader";' in sql
+
+
+def test_postgres_spelling_and_cast_are_as_before(names_db: Path) -> None:
+    before = convert_schema(names_db).sql
+    assert 'CREATE TABLE "order" (' in before
+    assert '    "limit" integer' in before
+    assert "    note varchar(20)" in before
+    assert "(net * (1 + CAST(rate AS DECIMAL) / 100)) STORED" in before
+    assert 'CREATE INDEX order_half_ix ON "order" ((CAST(net AS DECIMAL) / 2));' in (
+        before
+    )
+    assert "WHERE rolname = 'reader') THEN\n    CREATE ROLE reader;" in before
+    for wrong in ('"ORDER"', '"LIMIT"', '"LEFT"', '"note"'):
+        assert wrong not in before
+    # A Paritas conversion in between leaves nothing behind.
+    convert_schema(names_db, Target.PARITAS)
+    assert convert_schema(names_db).sql == before
+
+
+@pytest.mark.parametrize(
+    ("oracle", "paritas", "postgres"),
+    [
+        ("EMP", "emp", "emp"),
+        ("ORDER", '"ORDER"', '"order"'),
+        ("lower", '"lower"', "lower"),
+        ("My Table", '"My Table"', '"My Table"'),
+        ("A$B", '"A$B"', '"a$b"'),
+        ("ROWNUM", '"ROWNUM"', "rownum"),
+        ("LEVEL", "level", "level"),
+        ("DATE", "date", "date"),
+    ],
+)
+def test_ident_follows_the_target(oracle: str, paritas: str, postgres: str) -> None:
+    assert ident(oracle) == postgres
+    with writing_for(Target.PARITAS):
+        assert ident(oracle) == paritas
+    assert ident(oracle) == postgres
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["LEFT", "RIGHT", "FULL", "JOIN", "LIKE", "IS", "VALUES", "SYSDATE", "MINUS"],
+)
+def test_paritas_quotes_the_words_its_server_refuses_bare(word: str) -> None:
+    # Each was refused unquoted, and taken quoted in upper case, as a
+    # table name and as a column name on a Paritas server.
+    with writing_for(Target.PARITAS):
+        assert ident(word) == f'"{word}"'
+
+
+def test_a_name_from_source_text_is_read_as_oracle_reads_it() -> None:
+    with writing_for(Target.PARITAS):
+        assert ident_written("emp") == "emp"
+        assert ident_written("Emp") == "emp"
+        assert ident_written('"emp"') == '"emp"'
+        assert ident_written('"EMP"') == "emp"
+        assert ident_written("order") == '"ORDER"'
+    assert ident_written('"EMP"') == "emp"
+    assert ident_written("emp") == "emp"
+
+
+def test_stored_case_is_what_the_catalog_holds() -> None:
+    with writing_for(Target.PARITAS):
+        assert stored_case("APP") == "app"
+        assert stored_case("app") == "APP"
+        assert stored_case("App") == "App"
+    assert stored_case("APP") == "app"
+    assert stored_case("App") == "App"

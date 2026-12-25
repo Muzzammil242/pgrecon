@@ -1,11 +1,15 @@
 """Identifier folding and expression translation helpers."""
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import sqlglot
 from sqlglot import Expr, exp
 from sqlglot.errors import SqlglotError
+
+from pgrecon.convert.target import Target
 
 _PLAIN_IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 
@@ -89,6 +93,115 @@ _RESERVED = {
 }
 
 
+# Words a Paritas server refuses as an unquoted table or column name
+# beyond the ones PostgreSQL reserves. Each was found by trying it
+# unquoted on a development build of Paritas, December 2026.
+_PARITAS_ALSO_QUOTED = {
+    "authorization",
+    "binary",
+    "binary_double_infinity",
+    "binary_double_nan",
+    "binary_float_infinity",
+    "binary_float_nan",
+    "collation",
+    "concurrently",
+    "cross",
+    "current_catalog",
+    "current_schema",
+    "freeze",
+    "full",
+    "ilike",
+    "infinite",
+    "inner",
+    "is",
+    "isnull",
+    "join",
+    "left",
+    "like",
+    "minus",
+    "nan",
+    "natural",
+    "nocopy",
+    "nocycle",
+    "notnull",
+    "outer",
+    "overlaps",
+    "right",
+    "rowid",
+    "rownum",
+    "similar",
+    "sysdate",
+    "system_user",
+    "systimestamp",
+    "tablesample",
+    "values",
+    "verbose",
+}
+
+# Of those, the words Oracle reserves or reads as a value. Written
+# without quotes in source text such a word is Oracle syntax and never
+# a name, so it stays bare.
+_ORACLE_SYNTAX = {
+    "binary_double_infinity",
+    "binary_double_nan",
+    "binary_float_infinity",
+    "binary_float_nan",
+    "is",
+    "like",
+    "minus",
+    "rowid",
+    "rownum",
+    "sysdate",
+    "systimestamp",
+    "values",
+}
+
+_target: ContextVar[Target] = ContextVar("pgrecon_target", default=Target.POSTGRES)
+
+
+@contextmanager
+def writing_for(target: Target) -> Iterator[None]:
+    """Spell names and expressions for this target inside the block.
+
+    Names are written from some fifty places; the target reaches them
+    here instead of through every signature. Outside a block the
+    target is PostgreSQL.
+    """
+    token = _target.set(target)
+    try:
+        yield
+    finally:
+        _target.reset(token)
+
+
+def _for_paritas() -> bool:
+    return _target.get() is Target.PARITAS
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _paritas_bare(name: str) -> str | None:
+    """An Oracle name written without quotes for Paritas, or None.
+
+    A Paritas server reads a quoted name the way Oracle does: "ORDER"
+    and an unquoted order are one name, "order" is another. So a name
+    Oracle stores in uppercase is written bare in lowercase when the
+    server takes it that way, and every other name keeps Oracle's
+    spelling inside quotes - the spelling the application sends.
+    """
+    lowered = name.lower()
+    if (
+        name == name.upper()
+        and _PLAIN_IDENT.match(lowered)
+        and lowered not in _RESERVED
+        and lowered not in _PARITAS_ALSO_QUOTED
+    ):
+        return lowered
+    return None
+
+
 def fold_case(name: str) -> str:
     """The spelling PostgreSQL will know the name by.
 
@@ -104,11 +217,56 @@ def fold_case(name: str) -> str:
 
 
 def ident(name: str) -> str:
-    """Fold to PostgreSQL's case; quote only when the result needs it."""
+    """A catalog name as the script writes it; quoted only when needed.
+
+    For PostgreSQL the name folds to PostgreSQL's case. For Paritas a
+    name that needs quotes keeps Oracle's spelling, see _paritas_bare.
+    """
+    if _for_paritas():
+        bare = _paritas_bare(name)
+        return bare if bare is not None else _quoted(name)
     folded = fold_case(name)
     if _PLAIN_IDENT.match(folded) and folded not in _RESERVED:
         return folded
-    return '"' + folded.replace('"', '""') + '"'
+    return _quoted(folded)
+
+
+def ident_written(written: str) -> str:
+    """ident() for a name read from source text, quotes included.
+
+    Source text writes a name without quotes in any case and Oracle
+    means the uppercase one; the Paritas rule needs that spelling.
+    """
+    if _for_paritas():
+        quoted = len(written) > 1 and written[0] == written[-1] == '"'
+        return ident(written[1:-1] if quoted else written.upper())
+    return ident(written.strip('"'))
+
+
+def stored_case(name: str) -> str:
+    """The spelling the server's catalog holds for a catalog name."""
+    if _for_paritas():
+        if name == name.upper():
+            return name.lower()
+        return name.upper() if name == name.lower() else name
+    return fold_case(name)
+
+
+def spelled(node: Expr) -> str:
+    """An identifier of a folded tree as the script writes it."""
+    if _for_paritas() and isinstance(node, exp.Identifier):
+        return _quoted(node.name) if node.quoted else node.name
+    return ident(node.name)
+
+
+def _spell_for_paritas(node: exp.Identifier) -> None:
+    """Set a parsed identifier to its Paritas spelling, in place."""
+    oracle = node.name if node.quoted else node.name.upper()
+    bare = _paritas_bare(oracle)
+    if bare is None and not node.quoted and oracle.lower() in _ORACLE_SYNTAX:
+        bare = oracle.lower()
+    node.set("this", oracle if bare is None else bare)
+    node.set("quoted", bare is None)
 
 
 # PostgreSQL truncates identifiers to 63 bytes at parse time, quoted
@@ -276,8 +434,11 @@ def _fold_identifiers(tree: Expr) -> Expr:
             and not node.this.quoted
         ):
             node.replace(exp.CurrentUser())
+    paritas = _for_paritas()
     for node in tree.walk():
-        if isinstance(node, exp.Identifier):
+        if isinstance(node, exp.Identifier) and paritas:
+            _spell_for_paritas(node)
+        elif isinstance(node, exp.Identifier):
             folded = fold_case(node.name)
             node.set("this", folded)
             node.set("quoted", not _PLAIN_IDENT.match(folded) or folded in _RESERVED)

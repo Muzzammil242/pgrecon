@@ -16,7 +16,7 @@ from typing import Any
 from antlr4 import ParseTreeWalker
 from antlr4.tree.Tree import TerminalNode
 
-from pgrecon.convert.identifiers import ident
+from pgrecon.convert.identifiers import ident, ident_written
 from pgrecon.convert.typemap import map_code_type
 from pgrecon.plsql import parse_source
 from pgrecon.plsql._generated.PlSqlLexer import PlSqlLexer as L
@@ -147,8 +147,8 @@ class _Rewriter(PlSqlParserListener):  # type: ignore[misc]
                 # A function returns a table's row type by the table's
                 # name on PostgreSQL; %ROWTYPE is for declarations only.
                 # The anchor itself is validated as any declaration is.
-                parts = [p.strip('"') for p in spec.type_name().getText().split(".")]
-                self._edit_ctx(spec, ident(parts[-1]))
+                parts = spec.type_name().getText().split(".")
+                self._edit_ctx(spec, ident_written(parts[-1]))
         if ctx.seq_of_declare_specs() is not None:
             self.declares = True
         body = ctx.body()
@@ -917,9 +917,7 @@ def _scan_tokens(rewriter: _Rewriter, stream: Any) -> None:
             if prev is not None and prev.type == L.PERIOD and i >= 2:
                 start = tokens[i - 2].start
             if text in rewriter.sequences:
-                rewriter._edit(
-                    start, after.stop, f"{call}('{ident(tok.text.lower())}')"
-                )
+                rewriter._edit(start, after.stop, f"{call}('{ident(text)}')")
             else:
                 rewriter.reasons.append(
                     f"references {text}.{(after.text or '').upper()} but"
