@@ -29,7 +29,7 @@ A statement about what a Paritas server does is one of two kinds:
 
 - measured - the statement was run against a Paritas server and the
   result was seen. Section 9 holds every measurement, numbered M1 to
-  M19, and a statement elsewhere in the note names the number.
+  M22, and a statement elsewhere in the note names the number.
 - `[not measured]` - it has not been run here. It is an assumption
   the design leans on, to be measured before anyone relies on it.
 
@@ -144,8 +144,10 @@ Consequences:
 
 ### 4.4 Conversion: what stays as it is for PostgreSQL
 
-Everything but the column types is written as for PostgreSQL in the
-first slice. These forms were applied to the server:
+Apart from the column types, the spelling of names (section 5, item
+1) and division (section 5, item 2), everything is written as for
+PostgreSQL in the first slice. These forms were applied to the
+server:
 
 | Oracle form | What is written | On Paritas |
 |---|---|---|
@@ -176,8 +178,7 @@ In the order they are worth doing, each only after measurement:
    Which PL/SQL constructs the server takes is `[not measured]`.
 2. Views, check conditions and column defaults kept as Oracle text
    instead of going through the PostgreSQL transpiler.
-3. Quoted identifiers (section 5, item 1).
-4. Sequences with their Oracle options, global temporary tables and
+3. Sequences with their Oracle options, global temporary tables and
    grants: all `[not measured]`.
 
 ### 4.6 Data load
@@ -211,28 +212,43 @@ applied with no error" proves for stored code on Paritas is
 
 ## 5. What can break
 
-1. Quoted identifiers, a known defect. pgrecon folds names to lower
+1. Quoted identifiers. For PostgreSQL pgrecon folds names to lower
    case and quotes a name only when it must (`"order"`). On the
    measured cluster `identifier_case_switch` is `interchange` (M1): a
    quoted name in one case is stored in the other, and a mixed-case
-   name is stored as written (M12). So the table pgrecon creates as
-   `"order"` is not the one the application's `"ORDER"` looks for. A
-   table created as `"ORDER"`, the Oracle spelling, is found (M12).
-   For a Paritas target a name that needs quotes has to be written in
-   its Oracle spelling; the converter does not do that yet. Unquoted
-   names are created and found, also when the application quotes them
-   in upper case (M9, M12). Which words need quoting in Oracle mode
-   is `[not measured]`.
+   name is stored as written (M12). A table created as `"order"` is
+   not the one the application's `"ORDER"` looks for; a table created
+   as `"ORDER"`, the Oracle spelling, is (M12). So for a Paritas
+   target a name that needs quotes is written in its Oracle spelling:
+   `"ORDER"`, `"note"` for a column Oracle holds in lower case,
+   `"My Table"`. A name that needs none is written bare in lower case,
+   and is found also when the application quotes it in upper case (M9,
+   M12). Role names follow the same rule (M22). The words that need
+   quotes are pgrecon's list for PostgreSQL and 39 more that the
+   server refused bare (M21); a script written this way applied and
+   its names were found by their Oracle spellings (M22). Three limits
+   remain. A name that needs quotes on the target and stands unquoted
+   in a stored code body is left as written, for both targets. The
+   check for two names that would collide still folds names as
+   PostgreSQL does, so on Paritas it can refuse a pair such as `EMP`
+   and `"emp"` that would not collide there. And `"ROWID"` is refused
+   as a column name (M21).
 2. Expressions written for PostgreSQL. Views, check conditions and
    defaults still pass through the PostgreSQL transpiler. Rewrites that
    make up for PostgreSQL semantics (NULL-safe `||`, day arithmetic as
    intervals, `DECODE` as `CASE`) run on a server in Oracle mode. The
    example's views returned the rows worked out by hand from the data
-   (M10). One rewrite is a known defect: the converter casts the
-   numerator of a division to `DECIMAL`, which on Paritas has no
-   fractional digits, so the example's generated column held 216.54
-   where the source expression gives 215.54 (M11). Division needs no
-   cast there. The other rewrites are `[not measured]`.
+   (M10). Division is the exception. For PostgreSQL the converter
+   casts the numerator to `DECIMAL`, so that two integers do not
+   divide as integers. On Paritas `DECIMAL` has no fractional digits
+   and the cast rounded the numerator: the example's generated column
+   held 216.54 where the source expression gives 215.54 (M11). The
+   server divides every numeric type tried as Oracle does (M20), so
+   for a Paritas target a division is written without a cast, and the
+   column then held 215.54 (M22). A cast the source itself wrote,
+   `CAST(x AS NUMBER)`, is still written `CAST(x AS DECIMAL)` and
+   rounds to a whole number there; see section 8. The other rewrites
+   are `[not measured]`.
 3. `EMPTY_CLOB()` and `EMPTY_BLOB()` defaults become `''` for
    PostgreSQL. On Paritas a column with `DEFAULT ''` stores NULL (M7),
    not an empty LOB, so for a Paritas target such a default is dropped
@@ -279,13 +295,14 @@ One commit each, each with tests:
 6. The pre-release warning `convert` prints for a Paritas target.
 7. The type notes of section 4.3 stated as what was measured, M15 to
    M19.
+8. Names that need quotes in their Oracle spelling, and division
+   without a cast: section 5, items 1 and 2.
 
 ## 8. To be measured
 
 On the Paritas server, still owed:
 
 - The guard run against a stock PostgreSQL (it must stop the script).
-- Which words need quoting in Oracle mode.
 - Results of the rewrites the example does not use: NULL-safe `||`,
   day arithmetic, `DECODE`, and check conditions and defaults that
   hold expressions: section 5, item 2.
@@ -295,11 +312,20 @@ On the Paritas server, still owed:
 - A larger schema than the example. One small dump applying clean
   says little about what a real one meets.
 
-Found by measurement and not yet fixed in the converter:
+- The role statements of a converted script (`CREATE ROLE` behind a
+  check of `pg_roles`, and `GRANT`). A role lives outside a scratch
+  schema, so none was created; only the spelling rule was measured
+  (M22).
 
-- The `DECIMAL` cast on a division gives a wrong value (M11).
-- A name that needs quotes is written in lower case, which the
-  application's upper-case spelling does not find (M12).
+Known and not yet fixed in the converter:
+
+- `CAST(x AS NUMBER)` in a view, check or default is written
+  `CAST(x AS DECIMAL)`, because the parser reads both as one type.
+  On Paritas that rounds to a whole number (M11).
+- A name that needs quotes on the target and stands unquoted in a
+  stored code body is left as written (section 5, item 1).
+- The check for colliding names folds names as PostgreSQL does
+  (section 5, item 1).
 
 On Oracle Database 21c (no Oracle server was available where this
 note was written, so no expected value is given):
@@ -318,7 +344,7 @@ Measured in December 2026 on a development build of Paritas 1.0.0,
 on both ports of one cluster, with the server's own `psql`, in a
 scratch schema that was dropped afterwards. "Accepted" means the
 statement returned no error; unless a line says more, nothing was
-read back. M10 to M19 were run on one of the two ports, in a UTF8
+read back. M10 to M22 were run on one of the two ports, in a UTF8
 database; "two-byte character" there means a letter that takes two
 bytes in UTF8.
 
@@ -447,3 +473,40 @@ bytes in UTF8.
   type `xml`, and `XMLQUERY(.. PASSING x ..)` was a syntax error.
   `XMLType('<a><b>')` and `XMLType('not xml')` were stored without an
   error. `XMLELEMENT("row", ..)` produced an element named `ROW`.
+- M20. `7 / 2` returned 3.5. With 7 in a column of each of NUMBER,
+  NUMBER(10,0), INTEGER, BIGINT, SMALLINT and a BIGINT identity
+  column, `c / 2` returned 3.5. `CAST(7 AS INTEGER) / 2` returned 3.5
+  and `CAST(7.5 AS NUMBER) / 2` returned 3.75.
+- M21. 608 words were tried bare as a table name and as a column
+  name, and quoted in upper case as a column name: the server's own
+  key word list, Oracle's reserved words and the words pgrecon quotes
+  for PostgreSQL. 114 were refused bare as a table name and 115 as a
+  column name. They are every word pgrecon quotes for PostgreSQL and
+  39 more: `authorization`, `binary`, `binary_double_infinity`,
+  `binary_double_nan`, `binary_float_infinity`, `binary_float_nan`,
+  `collation`, `concurrently`, `cross`, `current_catalog`,
+  `current_schema`, `freeze`, `full`, `ilike`, `infinite`, `inner`,
+  `is`, `isnull`, `join`, `left`, `like`, `minus`, `nan`, `natural`,
+  `nocopy`, `nocycle`, `notnull`, `outer`, `overlaps`, `right`,
+  `rowid`, `rownum`, `similar`, `sysdate`, `system_user`,
+  `systimestamp`, `tablesample`, `values`, `verbose`. Every word was
+  accepted quoted in upper case but `ROWID`, which as a column name
+  conflicts with a system column. Words Oracle reserves and the
+  server took bare include `date`, `number`, `level`, `comment` and
+  `size`.
+- M22. After the changes of section 5, items 1 and 2, a script
+  converted from an inventory with a table `ORDER`, its columns
+  `LEFT` and lower-case `note`, a mixed-case table with a column
+  `LIMIT`, a generated column, a check and an index expression that
+  divide, a view and a `CONNECT BY` view applied with no error (11
+  statements; its role and grant statements were left out). The
+  table was found as `"ORDER"` and not as `"order"`, the column as
+  `"note"` and not as `"NOTE"`. The generated column `net * (1 + rate
+  / 100)` held 215.53750 for 200.50 and 7.5, the check `"LEFT" / 2 >
+  0` refused a row with 0, and the hierarchy view returned the three
+  rows worked out by hand. The example script of M9 applied again
+  with no error and its generated column held 215.54 for the values
+  of M11. A sequence created as `"GROUP"` answered
+  `nextval('"GROUP"')`. `SET ROLE` with the session's own role name
+  quoted in upper case was accepted, and quoted in lower case failed
+  with "does not exist".
