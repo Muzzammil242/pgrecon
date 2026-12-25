@@ -464,6 +464,21 @@ def test_paritas_views_spell_names_as_the_tables_do(names_db: Path) -> None:
     assert '  JOIN hierarchy AS h ON c."LIMIT" = h.pgr_key' in sql
 
 
+def test_paritas_division_is_written_without_a_cast(names_db: Path) -> None:
+    # Measured on a Paritas server: 7 / 2 is 3.5 for every numeric
+    # type tried, and CAST(7.5 AS DECIMAL) is 8, so the cast that
+    # PostgreSQL needs would round the numerator there.
+    sql = convert_schema(names_db, Target.PARITAS).sql
+    assert "    gross NUMBER GENERATED ALWAYS AS (net * (1 + rate / 100)) STORED" in sql
+    assert 'ADD CONSTRAINT order_ck CHECK ("LEFT" / 2 > 0);' in sql
+    assert 'CREATE INDEX order_half_ix ON "ORDER" ((net / 2));' in sql
+    assert '  o.net / o."LEFT",' in sql
+    assert "  o.rate / 100 < 1;" in sql
+    assert '  WHERE "LIMIT" / 2 > 1' in sql
+    assert "AS DECIMAL" not in sql
+    assert "DOUBLE PRECISION" not in sql
+
+
 def test_paritas_role_check_uses_the_stored_spelling(names_db: Path) -> None:
     # Measured on a Paritas server with its own login role: a quoted
     # upper-case role name finds the role stored in lower case, and

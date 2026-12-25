@@ -477,8 +477,14 @@ def _fold_identifiers(tree: Expr) -> Expr:
     # arithmetic is exact decimal, and PostgreSQL's two-argument
     # round() exists only for numeric, so cast to decimal instead -
     # a numerator already cast by the source stays as written.
+    # A Paritas server divides as Oracle does, whole-number types
+    # included, and reads DECIMAL without digits as a whole number, so
+    # there the division is written as the source has it; marking it
+    # typed is what stops the generator adding its own cast.
     for node in tree.walk():
-        if isinstance(node, exp.Div) and not isinstance(node.this, exp.Cast):
+        if isinstance(node, exp.Div) and paritas:
+            node.set("typed", True)
+        elif isinstance(node, exp.Div) and not isinstance(node.this, exp.Cast):
             node.set("this", exp.Cast(this=node.this, to=exp.DataType.build("DECIMAL")))
     # Oracle folds '' to NULL, so a DECODE argument written as '' is a
     # NULL search, result, or default; compared as a real empty string
