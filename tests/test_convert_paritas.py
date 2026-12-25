@@ -209,22 +209,28 @@ def test_paritas_type_notes() -> None:
     assert map_paritas_type("DATE", 7, None, None).note is None
     assert map_paritas_type("VARCHAR2", 50, None, None, 50, "B").note is None
     assert "national" in (map_paritas_type("NVARCHAR2", 100, None, None).note or "")
-    assert "rounded" in (map_paritas_type("TIMESTAMP(9)", 11, None, 9).note or "")
-    # Only the NVARCHAR2 refusal was seen on a server; every other note
-    # says it is a thing to check.
+    assert "rounds" in (map_paritas_type("TIMESTAMP(9)", 11, None, 9).note or "")
+    assert "in bytes" in (map_paritas_type("NCHAR", 6, None, None, 3).note or "")
+    tz = map_paritas_type("TIMESTAMP(9) WITH TIME ZONE", 13, None, 9).note or ""
+    assert "offset" in tz and "rounds" in tz
+    assert "x.getStringVal()" in (
+        map_paritas_type("XMLTYPE", 2000, None, None).note or ""
+    )
+    # A LONG column needs no warning: the server takes it in conditions.
+    assert map_paritas_type("LONG", 0, None, None).note is None
+    assert map_paritas_type("LONG RAW", 0, None, None).note is None
+    # What was seen on a server is stated as a fact. Only what was not
+    # seen is worded as a thing to check, and XML schemas are the one
+    # such thing left in the type notes.
     unchecked = "not yet checked on a Paritas server"
-    assert unchecked not in (map_paritas_type("NVARCHAR2", 100, None, None).note or "")
     for oracle, args in (
+        ("NVARCHAR2", (100, None, None)),
         ("NCHAR", (6, None, None, 3)),
-        ("LONG", (0, None, None)),
         ("TIMESTAMP(9)", (11, None, 9)),
         ("TIMESTAMP(6) WITH TIME ZONE", (13, None, 6)),
-        ("XMLTYPE", (2000, None, None)),
     ):
-        assert unchecked in (map_paritas_type(oracle, *args).note or ""), oracle
-    assert "offset" in (
-        map_paritas_type("TIMESTAMP(6) WITH TIME ZONE", 13, None, 6).note or ""
-    )
+        assert unchecked not in (map_paritas_type(oracle, *args).note or ""), oracle
+    assert unchecked in (map_paritas_type("XMLTYPE", 2000, None, None).note or "")
     assert map_paritas_type("BFILE", 530, None, None).note == (
         map_type("BFILE", 530, None, None).note
     )

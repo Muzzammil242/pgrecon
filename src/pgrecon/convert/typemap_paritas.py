@@ -23,9 +23,8 @@ from pgrecon.convert.typemap import (
 # worded as a thing to check, so a reader does not take it for a fact.
 _UNCHECKED = "not yet checked on a Paritas server: "
 _ROUNDED = (
-    "the precision is written as 6; "
-    + _UNCHECKED
-    + "how fractional seconds beyond microseconds are rounded"
+    "the precision is written as 6; a Paritas server rounds fractional"
+    " seconds beyond microseconds to the nearest microsecond"
 )
 _NVARCHAR2 = (
     "a Paritas server refuses the national type NVARCHAR2; the column is"
@@ -33,10 +32,20 @@ _NVARCHAR2 = (
     " database character set"
 )
 _NCHAR = (
-    "the national type NCHAR is written as CHAR with its width counted in"
-    " characters, in the database character set; "
-    + _UNCHECKED
-    + "whether NCHAR itself is accepted"
+    "a Paritas server counts the width of the national type NCHAR in"
+    " bytes; the column is written as CHAR with its width counted in"
+    " characters, in the database character set"
+)
+_OFFSET = (
+    "a Paritas server keeps the instant of a value but not the zone"
+    " offset it was written with; the value reads back in the session"
+    " time zone"
+)
+_XMLTYPE = (
+    "a Paritas server refuses an XMLType method called on a column, such"
+    " as x.getStringVal(); it takes the functions EXTRACT, EXTRACTVALUE"
+    " and EXISTSNODE, and it stores text that is not well-formed XML"
+    " without an error; " + _UNCHECKED + "XML schemas"
 )
 
 
@@ -87,6 +96,10 @@ def map_paritas_type(
         return Mapped("FLOAT" if precision in (None, 126) else f"FLOAT({precision})")
     if dtype in ("BINARY_FLOAT", "BINARY_DOUBLE", "CLOB", "NCLOB", "BLOB", "DATE"):
         return Mapped(dtype)
+    if dtype in ("LONG", "LONG RAW"):
+        # Kept as declared: a Paritas server takes both, and a LONG
+        # column there can be compared, searched, sorted and indexed.
+        return Mapped(dtype)
 
     if dtype in ("VARCHAR2", "VARCHAR", "NVARCHAR2"):
         width = _char_width(dtype, length, char_length)
@@ -97,14 +110,6 @@ def map_paritas_type(
         return _sized("CHAR", width, char_used, _NCHAR if dtype == "NCHAR" else None)
     if dtype == "RAW":
         return Mapped(f"RAW({length})" if length else "RAW")
-    if dtype in ("LONG", "LONG RAW"):
-        return Mapped(
-            dtype,
-            f"{dtype} is kept as declared; "
-            + _UNCHECKED
-            + "whether such a column can be used in conditions and"
-            " functions as the application uses it",
-        )
 
     m = _TIMESTAMP.match(dtype)
     if m:
@@ -113,13 +118,9 @@ def map_paritas_type(
     m = _TIMESTAMP_TZ.match(dtype)
     if m:
         digits, note = _precision(m.group(1))
-        offset = (
-            _UNCHECKED + "whether a value reads back with the zone offset"
-            " it was written with"
-        )
         return Mapped(
             f"TIMESTAMP{digits} WITH TIME ZONE",
-            f"{offset}; {note}" if note else offset,
+            f"{_OFFSET}; {note}" if note else _OFFSET,
         )
     m = _TIMESTAMP_LTZ.match(dtype)
     if m:
@@ -136,10 +137,7 @@ def map_paritas_type(
         return Mapped(f"INTERVAL DAY{lead} TO SECOND{digits}", note)
 
     if dtype == "XMLTYPE":
-        return Mapped(
-            "XMLTYPE",
-            _UNCHECKED + "whether the XMLType methods and schemas in use work",
-        )
+        return Mapped("XMLTYPE", _XMLTYPE)
 
     # What is left has no counterpart on either target: row addresses,
     # external file locators, spatial and user-defined types.
