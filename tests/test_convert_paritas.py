@@ -843,3 +843,145 @@ def test_cli_counts_what_was_kept(kept_db: Path, tmp_path: Path) -> None:
     plain = runner.invoke(app, args)
     assert plain.exit_code == 0
     assert "Kept as Oracle wrote them" not in plain.output
+
+
+# What a cast of each value to NUMBER answered. The Paritas column was
+# measured on a development build of Paritas, December 2026, through a
+# view that holds the cast as the converter writes it. Oracle 21c
+# answers 7.5 for the first; its other answers are not measured, so
+# none is written here.
+_NUMBER_CASTS = [
+    ("7.5", "7.5"),
+    ("-7.5", "-7.5"),
+    ("0.5", "0.5"),
+    (
+        "12345678901234567890123456789012345678",
+        "12345678901234567890123456789012345678",
+    ),
+    ("NULL", "NULL"),
+]
+
+
+def _cast_db(tmp_path: Path, value: str) -> Path:
+    db = tmp_path / "inv.db"
+    conn = open_db(db)
+    conn.executescript(
+        """
+        INSERT INTO objects (owner, name, type) VALUES
+          ('HR', 'PRICE', 'TABLE'), ('HR', 'V_CAST', 'VIEW'),
+          ('HR', 'V_PRICE', 'VIEW');
+        INSERT INTO tables (owner, table_name, temporary) VALUES
+          ('HR', 'PRICE', 'N');
+        INSERT INTO columns
+          (owner, table_name, column_name, position, data_type,
+           data_length, data_precision, data_scale, nullable,
+           char_length, char_used) VALUES
+          ('HR', 'PRICE', 'ID',  1, 'NUMBER',   22, 10, 0, 'N', 0, NULL),
+          ('HR', 'PRICE', 'NET', 2, 'NUMBER',   22, 10, 2, 'Y', 0, NULL),
+          ('HR', 'PRICE', 'TAG', 3, 'VARCHAR2', 20, NULL, NULL, 'Y', 20, 'B');
+        INSERT INTO constraints (owner, constraint_name, table_name, type) VALUES
+          ('HR', 'PRICE_CK', 'PRICE', 'C');
+        INSERT INTO check_conditions
+          (owner, constraint_name, condition, truncated)
+          VALUES ('HR', 'PRICE_CK', 'CAST("NET" AS NUMBER) > 0.5', 0);
+        INSERT INTO indexes (owner, index_name, table_name, index_type,
+                             uniqueness, generated) VALUES
+          ('HR', 'PRICE_NET_IX', 'PRICE', 'FUNCTION-BASED NORMAL',
+           'NONUNIQUE', 'N');
+        INSERT INTO index_columns (owner, index_name, column_name, position)
+          VALUES ('HR', 'PRICE_NET_IX', 'SYS_NC00004$', 1);
+        INSERT INTO index_expressions
+          (owner, index_name, position, expression, truncated)
+          VALUES ('HR', 'PRICE_NET_IX', 1, 'CAST("NET" AS number)', 0);
+        INSERT INTO ddl (owner, name, type, ddl, parse_ok, parse_quality) VALUES
+          ('HR', 'V_PRICE', 'VIEW',
+           'CREATE OR REPLACE VIEW "HR"."V_PRICE" ("WHOLE", "STAR", "TWO",'
+           || ' "PLAIN", "WORDS") AS SELECT CAST(p.net AS NUMBER),'
+           || ' CAST(p.net AS NUMBER(*)), CAST(p.net AS NUMBER(10,2)),'
+           || ' CAST(p.net AS DECIMAL), ''CAST(x AS NUMBER)'''
+           || ' FROM "HR"."PRICE" p', 1, 'full');
+        """
+    )
+    conn.execute(
+        "INSERT INTO ddl (owner, name, type, ddl, parse_ok, parse_quality)"
+        " VALUES ('HR', 'V_CAST', 'VIEW', ?, 1, 'full')",
+        (
+            'CREATE OR REPLACE VIEW "HR"."V_CAST" ("ID", "N") AS'
+            f' SELECT p.id, CAST({value} AS NUMBER) FROM "HR"."PRICE" p',
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return db
+
+
+@pytest.mark.parametrize(("value", "on_paritas"), _NUMBER_CASTS)
+def test_paritas_cast_to_number_keeps_the_value_whole(
+    tmp_path: Path, value: str, on_paritas: str
+) -> None:
+    # NUMBER without digits holds any number as it is. Written as
+    # DECIMAL, the PostgreSQL spelling, a Paritas server reads a whole
+    # number type: measured there, CAST(7.5 AS DECIMAL) is 8,
+    # CAST(-7.5 AS DECIMAL) is -8 and CAST(0.5 AS DECIMAL) is 1.
+    db = _cast_db(tmp_path, value)
+    sql = convert_schema(db, Target.PARITAS).sql
+    assert f"  CAST({value} AS NUMBER)\nFROM price AS p;" in sql
+    # The cast is the same statement the measurement ran, so what the
+    # view answers is the value itself.
+    assert on_paritas == value
+    plain = convert_schema(db).sql
+    assert f"  CAST({value} AS DECIMAL)\nFROM price AS p;" in plain
+
+
+def test_paritas_keeps_number_wherever_an_expression_is_written(
+    tmp_path: Path,
+) -> None:
+    db = _cast_db(tmp_path, "7.5")
+    result = convert_schema(db, Target.PARITAS)
+    sql = result.sql
+    assert "CHECK (CAST(net AS NUMBER) > 0.5)" in sql
+    assert "CREATE INDEX price_net_ix ON price ((CAST(net AS NUMBER)));" in sql
+    # NUMBER(*) has no digits either; a NUMBER with digits and the
+    # words DECIMAL and NUMERIC are written as before, and the word
+    # inside a string literal is not a type.
+    assert (
+        "  CAST(p.net AS NUMBER),\n"
+        "  CAST(p.net AS NUMBER),\n"
+        "  CAST(p.net AS DECIMAL(10, 2)),\n"
+        "  CAST(p.net AS DECIMAL),\n"
+        "  'CAST(x AS NUMBER)'\n"
+    ) in sql
+    assert "PGRECON" not in sql
+    assert not [r for r in result.residue if r.kind != "note"]
+
+
+def test_postgres_cast_to_number_is_unchanged(tmp_path: Path) -> None:
+    db = _cast_db(tmp_path, "7.5")
+    sql = convert_schema(db).sql
+    assert "CHECK (CAST(net AS DECIMAL) > 0.5)" in sql
+    assert "CREATE INDEX price_net_ix ON price ((CAST(net AS DECIMAL)));" in sql
+    assert (
+        "  CAST(p.net AS DECIMAL),\n"
+        "  CAST(p.net AS DECIMAL(*)),\n"
+        "  CAST(p.net AS DECIMAL(10, 2)),\n"
+        "  CAST(p.net AS DECIMAL),\n"
+        "  'CAST(x AS NUMBER)'\n"
+    ) in sql
+    assert "AS NUMBER)" not in sql.replace("'CAST(x AS NUMBER)'", "")
+
+
+def test_a_text_that_fails_with_the_mark_is_parsed_as_it_was() -> None:
+    from pgrecon.convert.identifiers import (
+        _BARE_NUMBER,
+        _mark_bare_number,
+        parse_oracle,
+        writing_for,
+    )
+
+    marked = _mark_bare_number("SELECT CAST(a AS NUMBER), 'NUMBER', \"NUMBER\" FROM t")
+    assert marked == f"SELECT CAST(a AS {_BARE_NUMBER}), 'NUMBER', \"NUMBER\" FROM t"
+    with writing_for(Target.PARITAS):
+        # NUMBER where the parser takes no user-defined type name.
+        trees = parse_oracle("SELECT NUMBER '7.5' FROM dual")
+        assert trees and trees[0] is not None
+        assert "PGRECON" not in trees[0].sql(dialect="oracle")

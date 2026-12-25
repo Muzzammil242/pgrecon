@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 import sqlglot
-from sqlglot import Expr, exp
+from sqlglot import Expr, TokenType, exp
 from sqlglot.errors import SqlglotError
 
 from pgrecon.convert.target import Target
@@ -499,10 +499,71 @@ def _fold_identifiers(tree: Expr) -> Expr:
     return tree
 
 
+# A stand-in for NUMBER written without digits, while the text is
+# parsed: the parser reads NUMBER, NUMERIC and DECIMAL as one type and
+# forgets which word the source used.
+_BARE_NUMBER = "PGRECON_BARE_NUMBER"
+_STAR_ONLY = (TokenType.L_PAREN, TokenType.STAR, TokenType.R_PAREN)
+
+
+def _mark_bare_number(text: str) -> str:
+    """The text with each NUMBER that has no digits replaced by a mark.
+
+    NUMBER(*) has none either and is marked whole. Tokens decide, so
+    the word inside a string literal or a quoted name is left alone.
+    """
+    tokens = sqlglot.tokenize(text, dialect="oracle")
+    spans = []
+    for at, token in enumerate(tokens):
+        if token.token_type is not TokenType.DECIMAL or token.text.upper() != "NUMBER":
+            continue
+        after = tuple(t.token_type for t in tokens[at + 1 : at + 4])
+        if after == _STAR_ONLY:
+            spans.append((token.start, tokens[at + 3].end))
+        elif not after or after[0] is not TokenType.L_PAREN:
+            spans.append((token.start, token.end))
+    for start, end in reversed(spans):
+        text = text[:start] + _BARE_NUMBER + text[end + 1 :]
+    return text
+
+
+def parse_oracle(text: str) -> list[Expr | None]:
+    """Oracle SQL parsed into trees, one per statement.
+
+    For a Paritas target a NUMBER without digits stays NUMBER. The
+    PostgreSQL writer would spell it DECIMAL, and a Paritas server
+    reads DECIMAL without digits as a whole number: measured on a
+    development build of Paritas, December 2026, CAST(7.5 AS DECIMAL)
+    and CAST(7.5 AS DECIMAL(*)) are 8 there, CAST(7.5 AS NUMBER) and
+    CAST(7.5 AS NUMBER(*)) are 7.5. A text that does not parse with
+    the mark in it is parsed as it was.
+    """
+    if not _for_paritas() or "NUMBER" not in text.upper():
+        return sqlglot.parse(text, dialect="oracle")
+    try:
+        parsed = sqlglot.parse(_mark_bare_number(text), dialect="oracle")
+    except SqlglotError:
+        return sqlglot.parse(text, dialect="oracle")
+    for tree in parsed:
+        if tree is None:
+            continue
+        marks = [
+            node
+            for node in tree.find_all(exp.DataType)
+            if node.this is exp.DataType.Type.USERDEFINED
+            and str(node.args.get("kind") or "").upper() == _BARE_NUMBER
+        ]
+        for node in marks:
+            node.replace(
+                exp.DataType(this=exp.DataType.Type.USERDEFINED, kind="NUMBER")
+            )
+    return parsed
+
+
 def _fold_expression(expression: str) -> str | None:
     """An index expression folded to converted identifiers, or None."""
     try:
-        parsed = sqlglot.parse(f"SELECT {expression}", dialect="oracle")
+        parsed = parse_oracle(f"SELECT {expression}")
         tree = parsed[0] if parsed else None
         if tree is None:
             return None
@@ -534,7 +595,7 @@ def _fold_condition(condition: str) -> str | None:
     folding the views get fixes them, through a throwaway SELECT.
     """
     try:
-        parsed = sqlglot.parse(f"SELECT 1 WHERE {condition}", dialect="oracle")
+        parsed = parse_oracle(f"SELECT 1 WHERE {condition}")
         tree = parsed[0] if parsed else None
         if tree is None:
             return None

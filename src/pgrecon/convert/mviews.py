@@ -9,12 +9,11 @@ converting as a table with the residue note that names the loss.
 
 import sqlite3
 
-import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel, SqlglotError
 from sqlglot.transforms import eliminate_join_marks
 
-from pgrecon.convert.identifiers import _fold_identifiers, ident
+from pgrecon.convert.identifiers import _fold_identifiers, ident, parse_oracle
 from pgrecon.convert.namespace import NameRegistry
 from pgrecon.convert.residue import Residue
 from pgrecon.convert.tables import _column_families
@@ -86,7 +85,7 @@ def _emit_mviews(
         for pattern, replacement in PARSE_NORMALIZATIONS:
             text = pattern.sub(replacement, text)
         try:
-            parsed = sqlglot.parse(text, dialect="oracle")
+            parsed = parse_oracle(text)
             tree = parsed[0] if parsed else None
             if tree is None:
                 raise SqlglotError("query did not parse")

@@ -4,7 +4,6 @@ import re
 import sqlite3
 from collections.abc import Callable
 
-import sqlglot
 from sqlglot import Expr, exp
 from sqlglot.errors import ErrorLevel, SqlglotError
 from sqlglot.transforms import eliminate_join_marks
@@ -14,6 +13,7 @@ from pgrecon.convert.identifiers import (
     _fold_identifiers,
     _trunc_unit_guard,
     ident,
+    parse_oracle,
     spelled,
 )
 from pgrecon.convert.namespace import NameRegistry
@@ -561,7 +561,7 @@ def _emit_views(
         for pattern, replacement in PARSE_NORMALIZATIONS:
             text = pattern.sub(replacement, text)
         try:
-            parsed = sqlglot.parse(text, dialect="oracle")
+            parsed = parse_oracle(text)
             tree = parsed[0] if parsed else None
             if tree is None:
                 raise SqlglotError("statement did not parse")
