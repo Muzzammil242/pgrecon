@@ -29,7 +29,7 @@ A statement about what a Paritas server does is one of two kinds:
 
 - measured - the statement was run against a Paritas server and the
   result was seen. Section 9 holds every measurement, numbered M1 to
-  M28, and a statement elsewhere in the note names the number.
+  M29, and a statement elsewhere in the note names the number.
 - `[not measured]` - it has not been run here. It is an assumption
   the design leans on, to be measured before anyone relies on it.
 
@@ -177,7 +177,7 @@ these are written into the script as the Oracle source holds them:
 |---|---|---|
 | Package specification and body | `CREATE OR REPLACE` and the source text, ended by `/` | created and called (M24, M28); see the refusals below |
 | Object type, with its body | the same; `TABLE OF` and `VARRAY` types too | created and used as column types (M25, M28) |
-| Trigger with `PRAGMA AUTONOMOUS_TRANSACTION` | the same, and `ALTER TABLE .. DISABLE TRIGGER` when Oracle had it disabled | created; the pragma was not known to the measured build (M26) |
+| Trigger with `PRAGMA AUTONOMOUS_TRANSACTION` | the same, and `ALTER TABLE .. DISABLE TRIGGER` when Oracle had it disabled | created; the row it writes stays when the firing statement is rolled back (M29); an earlier build did not know the pragma (M26) |
 | Global temporary table | a plain table and a residue line, as for PostgreSQL | the Oracle form makes a table that lasts one session (M23) |
 
 Only two things are changed in a kept unit: `CREATE OR REPLACE` is put
@@ -327,34 +327,37 @@ applied with no error" proves for stored code on Paritas is
 9. A kept unit the server refuses. The text of a package, a type or
    an autonomous trigger goes into the script unread, so whatever
    the server does not take fails at apply time and not before.
-   Section 6 lists what the measured build refused. The example's
-   package body is one such unit: it declares a collection of a
-   cursor's row type, the server refused the body, and the example
-   script now applies with that one error where it applied with
-   none while the package was residue (M28). A unit can also be
-   created and still not work: the autonomous trigger is created
-   with a compilation warning and fails when it fires (M26).
+   Section 6 lists what the measured builds refused, and it
+   depends on the build. The example's package body declares a
+   collection of a cursor's row type. The earlier of the two
+   builds refused the body, so the example script applied there
+   with that one error (M28); on the later build it applied with
+   none (M29). A unit can also be created and still not work: on
+   the earlier build the autonomous trigger was created with a
+   compilation warning and failed when it fired (M26).
 
 ## 6. Other constructs
 
-The measured build refused these, each written as Oracle writes it.
+Two development builds were measured, the second later than the
+first. The first refused these, each written as Oracle writes it;
+the last column says what the second did.
 The assessment does not look for them yet, so it has no
 Paritas-only findings. What Oracle answers for the two marked lines
 is `[not measured]`; the others are forms Oracle's own
 documentation gives, and none of them was run on Oracle here.
 
-| Statement | The server's answer |
-|---|---|
-| `CREATE TABLE t (c NVARCHAR2(20))` | ORA-00902 (M4) |
-| `PRAGMA AUTONOMOUS_TRANSACTION;` in a trigger or a procedure | `WARNING: compilation error`, `HINT: type "autonomous_transaction" does not exist`; the unit is created and fails when used, with ORA-04098 for the trigger and ORA-06575 for the procedure (M26) |
-| `CREATE GLOBAL TEMPORARY TABLE .. ON COMMIT DELETE ROWS` | accepted with `WARNING: GLOBAL is deprecated in temporary table creation`; another session gets `relation .. does not exist` (M23) |
-| `l_row c%ROWTYPE;` and `TYPE t IS TABLE OF c%ROWTYPE;` where `c` is a cursor declared in the same block | `relation "c" does not exist`; an error for a package body, a compilation warning for a procedure, which then fails with ORA-06575 (M28) |
-| `CURSOR c RETURN emp%ROWTYPE;` in a package specification | `syntax error at or near "return"` (M24) |
-| `TYPE t_cur IS REF CURSOR;` in a package specification | `syntax error at or near "ref"` (M24) |
-| `ALTER TRIGGER t ENABLE;` | `syntax error at or near "ENABLE"`; `ALTER TABLE .. DISABLE TRIGGER t` works (M26) |
-| A type method that reads `addr.city`, an attribute of an attribute, without `SELF` | created; the call fails with `"addr"."city": invalid identifier`; `SELF.addr.city` works (M25) |
-| `SELECT pk.c_rate FROM dual`, a package constant read in SQL | `"pk"."c_rate": invalid identifier` (M24); Oracle `[not measured]` |
-| `CAST(7.5 AS DECIMAL)`, `AS NUMERIC`, `AS DEC`, `AS DECIMAL(*)` | 8 (M27); Oracle `[not measured]` |
+| Statement | The server's answer | Later build (M29) |
+|---|---|---|
+| `CREATE TABLE t (c NVARCHAR2(20))` | ORA-00902 (M4) | not tried |
+| `PRAGMA AUTONOMOUS_TRANSACTION;` in a trigger or a procedure | `WARNING: compilation error`, `HINT: type "autonomous_transaction" does not exist`; the unit is created and fails when used, with ORA-04098 for the trigger and ORA-06575 for the procedure (M26) | works: the row written stays after a rollback |
+| `CREATE GLOBAL TEMPORARY TABLE .. ON COMMIT DELETE ROWS` | accepted with `WARNING: GLOBAL is deprecated in temporary table creation`; another session gets `relation .. does not exist` (M23) | the same warning |
+| `l_row c%ROWTYPE;` and `TYPE t IS TABLE OF c%ROWTYPE;` where `c` is a cursor declared in the same block | `relation "c" does not exist`; an error for a package body, a compilation warning for a procedure, which then fails with ORA-06575 (M28) | works |
+| `CURSOR c RETURN emp%ROWTYPE;` in a package specification | `syntax error at or near "return"` (M24) | the same |
+| `TYPE t_cur IS REF CURSOR;` in a package specification | `syntax error at or near "ref"` (M24) | the same |
+| `ALTER TRIGGER t ENABLE;` | `syntax error at or near "ENABLE"`; `ALTER TABLE .. DISABLE TRIGGER t` works (M26) | the same, also for `DISABLE` |
+| A type method that reads `addr.city`, an attribute of an attribute, without `SELF` | created; the call fails with `"addr"."city": invalid identifier`; `SELF.addr.city` works (M25) | the same |
+| `SELECT pk.c_rate FROM dual`, a package constant read in SQL | `"pk"."c_rate": invalid identifier` (M24); Oracle `[not measured]` | the same |
+| `CAST(7.5 AS DECIMAL)`, `AS NUMERIC`, `AS DEC`, `AS DECIMAL(*)` | 8 (M27); Oracle `[not measured]` | 8 |
 
 ## 7. First slice
 
@@ -389,9 +392,7 @@ On the Paritas server, still owed:
   hold expressions: section 5, item 2.
 - plpgsql bodies beyond a count: VARCHAR2 and DATE columns, raised
   errors.
-- An autonomous trigger on a build that knows the pragma: that the
-  row it writes stays when the firing statement is rolled back.
-- Kept units beyond the few of M24 to M28: a package that holds a
+- Kept units beyond the few of M24 to M29: a package that holds a
   cursor variable, a pipelined function, a type with a map or order
   method, a nested table stored with its own storage clause.
 - XML schemas, and a load through ora2pg.
@@ -448,7 +449,8 @@ scratch schema that was dropped afterwards. "Accepted" means the
 statement returned no error; unless a line says more, nothing was
 read back. M10 to M28 were run on one of the two ports, in a UTF8
 database; "two-byte character" there means a letter that takes two
-bytes in UTF8.
+bytes in UTF8. M29 was run the same way on a later development
+build of the same version, also in December 2026.
 
 - M1. On both ports `select version()` returned `PostgreSQL 18.7
   (Paritas Postgres Enterprise Server 1.0.0) on <host>, compiled by
@@ -648,8 +650,8 @@ bytes in UTF8.
   fired it failed with "ORA-04098: trigger .. is invalid and failed
   re-validation". A procedure with the pragma was created with the
   same warning and its call failed with ORA-06575. So on this build
-  an autonomous transaction was not run at all, and whether one
-  outlives a rollback is not measured.
+  an autonomous transaction was not run at all; M29 has the later
+  build.
 - M27. `CAST(v AS NUMBER)` returned 7.5 for 7.5, -7.5 for -7.5, 0.5
   for 0.5, 12345678901234567890123456789012345678 for that number
   and NULL for NULL. `CAST(7.5 AS NUMBER(*))` and `CAST(7.5 AS
@@ -687,3 +689,32 @@ bytes in UTF8.
   The type's method returned 25 for 10 at a rate of 2.5, the
   generated column held 215.54 as in M22, and a call into the
   package failed with ORA-04067 because its body does not exist.
+- M29. On the later build. A trigger with `PRAGMA
+  AUTONOMOUS_TRANSACTION;` that inserts a row into a second table
+  and commits was created with no warning. An insert that fired it
+  was rolled back: the table held no row and the second table held
+  the one the trigger wrote. A procedure with the pragma, called in
+  a transaction that was rolled back, left its row as well. A record
+  variable and a collection of a cursor's row type, the two forms
+  refused in M28, were created and ran. Still as on the earlier
+  build: `ALTER TRIGGER t ENABLE` and `ALTER TRIGGER t DISABLE` were
+  syntax errors, `CURSOR c RETURN emp%ROWTYPE;` and `TYPE t_cur IS
+  REF CURSOR;` in a package specification were syntax errors, a
+  package constant read in SQL and `addr.city` without `SELF` in a
+  method were invalid identifiers, `CREATE GLOBAL TEMPORARY TABLE`
+  gave its warning, and `CAST(7.5 AS DECIMAL)`, `AS NUMERIC` and `AS
+  DEC` returned 8 while `CAST(7.5 AS NUMBER)` and `AS NUMBER(*)`
+  returned 7.5.
+  The first script of M28 applied with no error and no warning; the
+  insert that fires its autonomous trigger succeeded and the row the
+  trigger writes was there. The example script of M9 applied with no
+  error and no warning, all 39 statements, the package body among
+  them. An insert and an update of an employee in a transaction that
+  was rolled back left no employee and two rows in the audit table,
+  written by the example's autonomous trigger with the actions
+  `INSERT` and `UPDATE` and the session user. The type's method
+  returned 25 and the generated column held 215.54, as in M28. A
+  call of the package procedure that inserts a sale dated today was
+  refused because no partition holds today's date; the example's
+  table is partitioned by interval in Oracle and the script creates
+  only the partitions that existed, as its residue line says.
