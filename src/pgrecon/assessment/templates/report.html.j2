@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Migration Assessment &middot; {{ client }}</title>
+<style>
+  :root {
+    --ink: #16202b; --mute: #5b6b7b; --line: #dde4ea;
+    --accent: #1d4ed8; --accent-soft: #eef3fe;
+    --blocker: #7f1d1d; --high: #b91c1c; --medium: #b45309;
+    --low: #1d4ed8; --info: #475569;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; color: var(--ink); background: #fff;
+    font: 15px/1.55 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .page { max-width: 880px; margin: 0 auto; padding: 40px 48px; }
+  h1 { font-size: 30px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 {
+    font-size: 19px; margin: 40px 0 12px; padding-bottom: 6px;
+    border-bottom: 2px solid var(--line);
+  }
+  h3 { font-size: 15px; margin: 18px 0 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--mute); font-weight: 600; text-transform: uppercase;
+       font-size: 11px; letter-spacing: 0.06em; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .cover {
+    padding: 72px 48px 56px; border-bottom: 6px solid var(--accent);
+    display: flex; justify-content: space-between; align-items: flex-end; gap: 24px;
+  }
+  .cover .kicker { color: var(--accent); font-weight: 700; letter-spacing: 0.12em;
+    text-transform: uppercase; font-size: 12px; margin-bottom: 10px; }
+  .cover .meta { color: var(--mute); font-size: 13.5px; margin-top: 14px; }
+  .grade {
+    min-width: 130px; text-align: center; border: 2px solid var(--accent);
+    border-radius: 10px; padding: 14px 18px; background: var(--accent-soft);
+  }
+  .grade .letter { font-size: 44px; font-weight: 800; color: var(--accent); line-height: 1; }
+  .grade .label { font-size: 11px; color: var(--mute); text-transform: uppercase;
+    letter-spacing: 0.08em; margin-top: 6px; }
+  .statgrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 18px 0; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .stat .v { font-size: 22px; font-weight: 700; }
+  .stat .k { font-size: 11.5px; color: var(--mute); text-transform: uppercase;
+    letter-spacing: 0.06em; margin-top: 2px; }
+  .sev { display: inline-block; font-size: 10.5px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.06em; border-radius: 4px;
+    padding: 2px 8px; color: #fff; vertical-align: middle; }
+  .sev.blocker { background: var(--blocker); } .sev.high { background: var(--high); }
+  .sev.medium { background: var(--medium); } .sev.low { background: var(--low); }
+  .sev.info { background: var(--info); }
+  .rule { margin: 22px 0; }
+  .rule .head { display: flex; align-items: baseline; gap: 10px; }
+  .rule .rid { color: var(--mute); font: 12px ui-monospace, Consolas, monospace; }
+  .remedy {
+    background: var(--accent-soft); border-left: 3px solid var(--accent);
+    padding: 8px 12px; margin: 8px 0; font-size: 13.5px;
+  }
+  .items { font-size: 13px; }
+  .items td:first-child { font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+    white-space: nowrap; }
+  .more { color: var(--mute); font-size: 12.5px; padding: 4px 10px; }
+  .drivers { color: var(--mute); font-size: 12px; }
+  .assumptions li { color: var(--mute); font-size: 13px; margin: 4px 0; }
+  .range { font-size: 17px; margin: 10px 0; }
+  .range b { font-size: 22px; color: var(--accent); }
+  .footer { color: var(--mute); font-size: 12px; margin-top: 48px;
+    border-top: 1px solid var(--line); padding-top: 14px; }
+  @media print {
+    .page, .cover { padding-left: 0; padding-right: 0; }
+    h2 { break-after: avoid; }
+    .rule, .stat, .grade, tr { break-inside: avoid; }
+    @page { margin: 18mm 16mm; }
+  }
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div>
+    <div class="kicker">Oracle to PostgreSQL &middot; Migration Assessment</div>
+    <h1>{{ client }}</h1>
+    <div class="meta">
+      Schema <b>{{ schema }}</b> &middot; Oracle {{ oracle_version }}
+      &middot; extracted {{ extracted_at }}<br>
+      Prepared by {{ prepared_by }} &middot; {{ report_date }} &middot; engine: pgrecon{% if profile != "default" %} &middot; calibration: {{ profile }}{% endif %}
+    </div>
+  </div>
+  <div class="grade">
+    <div class="letter">{{ grade }}</div>
+    <div class="label">migration grade</div>
+  </div>
+</div>
+
+<div class="page">
+
+<h2>Executive summary</h2>
+<p>
+  This assessment grades the migration <b>{{ grade }}</b> &mdash; {{ grade_meaning }}.
+  The schema <b>{{ schema }}</b> was inventoried offline and analyzed by
+  {{ summary.findings }} deterministic findings across
+  {{ groups | length }} rules; every finding below carries object-level
+  evidence and a concrete remedy.
+</p>
+<div class="statgrid">
+  <div class="stat"><div class="v">{{ summary.findings }}</div><div class="k">findings</div></div>
+  {% for severity, count in by_severity[:2] %}
+  <div class="stat"><div class="v">{{ count }}</div><div class="k">{{ severity }}</div></div>
+  {% endfor %}
+  <div class="stat"><div class="v">{{ estimate.expected | round | int }}</div><div class="k">expected person-days</div></div>
+</div>
+<p class="range">
+  Effort range: <b>{{ estimate.low | round | int }}&ndash;{{ estimate.high | round | int }}</b>
+  person-days ({{ months_low }}&ndash;{{ months_high }} person-months),
+  expected {{ estimate.expected | round | int }} &mdash; including testing and
+  stabilization. Assumptions are listed with the estimate; this is a scoping
+  instrument to be calibrated per engagement, not a quote.
+</p>
+
+<h2>Estate overview</h2>
+<div class="statgrid">
+  <div class="stat"><div class="v">{{ object_counts | map(attribute=1) | sum }}</div><div class="k">objects</div></div>
+  <div class="stat"><div class="v">{{ source_lines }}</div><div class="k">PL/SQL lines</div></div>
+  <div class="stat"><div class="v">{{ ddl_ok }}/{{ ddl_total }}</div><div class="k">DDL parsed</div></div>
+  <div class="stat"><div class="v">{{ unit_stats.get("sll", 0) + unit_stats.get("ll", 0) }}</div><div class="k">units deep-parsed</div></div>
+</div>
+<table>
+  <tr><th>Object type</th><th class="num">Count</th></tr>
+  {% for otype, count in object_counts %}
+  <tr><td>{{ otype }}</td><td class="num">{{ count }}</td></tr>
+  {% endfor %}
+</table>
+{% if top_tables %}
+<h3>Largest tables by rows (from optimizer statistics)</h3>
+<table>
+  <tr><th>Table</th><th class="num">Rows</th></tr>
+  {% for name, rows in top_tables %}
+  <tr><td>{{ name }}</td><td class="num">{{ "{:,}".format(rows) }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2>Migration hot spots</h2>
+<p>The ten objects concentrating the most remediation weight; these decide
+the project's shape and deserve design attention first.</p>
+<table>
+  <tr><th>Object</th><th class="num">Findings</th><th class="num">Weight</th>
+      <th>Driven by</th></tr>
+  {% for h in hotspots %}
+  <tr><td>{{ h.owner }}.{{ h.name }}</td>
+      <td class="num">{{ h.findings }}</td><td class="num">{{ h.weight }}</td>
+      <td class="drivers">{{ h.drivers }}</td></tr>
+  {% endfor %}
+</table>
+
+<h2>Findings and remedies</h2>
+{% for group in groups %}
+<div class="rule">
+  <div class="head">
+    <span class="sev {{ group.severity }}">{{ group.severity }}</span>
+    <h3>{{ group.title }}</h3>
+    <span class="rid">{{ group.rule_id }}{% if group.extension %} &middot; extension: {{ group.extension }}{% endif %}</span>
+  </div>
+  <div class="remedy">{{ group.remedy }}</div>
+  <table class="items">
+    {% for name, detail in group.items[:8] %}
+    <tr><td>{{ name }}</td><td>{{ detail }}</td></tr>
+    {% endfor %}
+  </table>
+  {% if group.items | length > 8 %}
+  <div class="more">&hellip; and {{ group.items | length - 8 }} more
+    ({{ group.items | length }} total; complete list in the findings CSV).</div>
+  {% endif %}
+</div>
+{% endfor %}
+
+<h2>Effort estimate</h2>
+<table>
+  <tr><th>Component</th><th class="num">Person-days</th></tr>
+  {% for component in estimate.components %}
+  <tr><td>{{ component.label }}</td><td class="num">{{ component.person_days | round(1) }}</td></tr>
+  {% endfor %}
+  <tr><td><b>Development subtotal</b></td><td class="num"><b>{{ estimate.development | round(1) }}</b></td></tr>
+</table>
+<p class="range">
+  With testing and stabilization:
+  <b>{{ estimate.low | round | int }} / {{ estimate.expected | round | int }} /
+  {{ estimate.high | round | int }}</b> person-days (low / expected / high).
+</p>
+<h3>Assumptions</h3>
+<ul class="assumptions">
+  {% for line in estimate.assumptions %}
+  <li>{{ line }}</li>
+  {% endfor %}
+</ul>
+
+<h2>Appendix: findings detail</h2>
+<p>Each rule lists up to twelve objects here so repeated findings stay
+readable at estate scale; the findings CSV delivered with this report
+carries every object with its evidence.</p>
+<table class="items">
+  <tr><th>Rule</th><th>Severity</th><th>Object</th><th>Evidence</th></tr>
+  {% for group in groups %}
+  {% for name, detail in group.items[:12] %}
+  <tr><td>{{ group.rule_id }}</td><td>{{ group.severity }}</td>
+      <td>{{ name }}</td><td>{{ detail }}</td></tr>
+  {% endfor %}
+  {% if group.items | length > 12 %}
+  <tr><td>{{ group.rule_id }}</td><td>{{ group.severity }}</td>
+      <td colspan="2" class="more">&hellip; and {{ group.items | length - 12 }}
+      more objects ({{ group.items | length }} total; see findings CSV)</td></tr>
+  {% endif %}
+  {% endfor %}
+</table>
+
+<div class="footer">
+  Produced with the pgrecon assessment engine from an offline extraction;
+  no connection was made to the source database. Findings are
+  deterministic and reproducible from the same inventory.
+  {{ prepared_by }}{% if website %} &middot; {{ website }}{% endif %}
+
+</div>
+
+</div>
+</body>
+</html>

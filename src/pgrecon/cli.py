@@ -278,6 +278,77 @@ def estimate(
 
 
 @app.command()
+def assessment(
+    db: Annotated[
+        Path,
+        typer.Option(exists=True, dir_okay=False, help="Inventory database."),
+    ] = Path("inventory.db"),
+    out: Annotated[Path, typer.Option(help="Where to write the HTML report.")] = Path(
+        "assessment-report.html"
+    ),
+    pdf: Annotated[
+        Path | None,
+        typer.Option(
+            help="Also print the report to this PDF path (needs the pdf extra)."
+        ),
+    ] = None,
+    client: Annotated[
+        str, typer.Option(help="Client name printed on the cover.")
+    ] = "Confidential client",
+    profile: Annotated[
+        str,
+        typer.Option(help="Calibration profile: default, enterprise, or nimble."),
+    ] = "default",
+    prepared_by: Annotated[
+        str | None,
+        typer.Option(
+            help="Name on the cover and in the footer. Defaults to Tech Style."
+        ),
+    ] = None,
+    website: Annotated[
+        str | None,
+        typer.Option(help="Website in the footer, next to --prepared-by."),
+    ] = None,
+) -> None:
+    """Write the assessment as a graded HTML report, optionally a PDF.
+
+    The complete findings list goes to a CSV file beside the report.
+    Needs the report extra: pip install "pgrecon[report]".
+    """
+    from pgrecon.assessment.data import write_findings_csv
+    from pgrecon.assessment.profiles import PROFILES
+    from pgrecon.assessment.render import PREPARED_BY, render_html
+    from pgrecon.extras import MissingExtra
+
+    if profile not in PROFILES:
+        raise typer.BadParameter(
+            f"unknown profile {profile!r}; choose from {', '.join(PROFILES)}",
+            param_hint="--profile",
+        )
+    try:
+        html = render_html(
+            db,
+            client,
+            profile=profile,
+            prepared_by=PREPARED_BY if prepared_by is None else prepared_by,
+            website=website,
+        )
+        out.write_text(html, encoding="utf-8")
+        typer.echo(f"Wrote {out}")
+        csv_path = out.parent / (out.stem + ".findings.csv")
+        count = write_findings_csv(db, csv_path)
+        typer.echo(f"Wrote {csv_path} ({count} findings)")
+        if pdf is not None:
+            from pgrecon.assessment.pdf import html_to_pdf
+
+            html_to_pdf(html, pdf)
+            typer.echo(f"Wrote {pdf}")
+    except MissingExtra as exc:
+        typer.echo(f"pgrecon: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.command()
 def convert(
     db: Annotated[
         Path,

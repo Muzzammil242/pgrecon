@@ -35,6 +35,10 @@ dependencies = [
     "antlr4-python3-runtime>=4.13.2,<4.14",
 ]
 
+[project.optional-dependencies]
+report = ["jinja2>=3.1"]
+pdf = ["jinja2>=3.1", "playwright>=1.62.0"]
+
 [project.scripts]
 pgrecon = "pgrecon.cli:app"
 
