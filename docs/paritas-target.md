@@ -82,6 +82,10 @@ stays true for a Paritas target.
   server that does not know the setting gives NULL, which counts as
   no. The guard cannot tell the two ports of an Oracle-mode server
   apart (M1), so the port is for the reader to get right.
+- A script the guard stops ends in an error that says why, and `psql`
+  ends with status 3 (M36), so a caller sees that nothing was applied.
+  A script that goes on keeps the caller's own `ON_ERROR_STOP`; set it
+  to stop at the first statement the server refuses.
 - The guard uses `psql` meta commands (`\gset`, `\if`, `\quit`). The
   Paritas `psql` runs them (M2), and the guard stops the script when
   the setting is not known (M35). That it stops the script on a stock
@@ -525,12 +529,12 @@ Measured in December 2026 on a development build of Paritas 1.0.0,
 on both ports of one cluster, with the server's own `psql`, in a
 scratch schema that was dropped afterwards. "Accepted" means the
 statement returned no error; unless a line says more, nothing was
-read back. M10 to M28 were run on one of the two ports, in a UTF8
+read back. M10 to M28 were run through the Oracle port, in a UTF8
 database; "two-byte character" there means a letter that takes two
 bytes in UTF8. M29 was run the same way on a later development
 build of the same version, and M30 to M34 on a third, later than
-both, all in December 2026. From M35 on, every check goes through the
-Oracle port.
+both, all in December 2026. Everything from M10 on was run through the
+Oracle port, and so is every later check.
 
 - M1. On both ports `select version()` returned `PostgreSQL 18.7
   (Paritas Postgres Enterprise Server 1.0.0) on <host>, compiled by
@@ -863,3 +867,21 @@ Oracle port.
   not know stopped at the guard, and the schema was still empty.
   `SET paritas.compatible_mode` was refused: the mode belongs to the
   cluster and cannot be changed for a session.
+- M36. On the build of M35, with the guard that ends in an error. The
+  script the guard stops (M35) was given to `psql` with `-f`, on
+  standard input, and both ways again with `-1`: each time `psql`
+  printed the guard's message as the error and ended with status 3,
+  and the schema was empty. It was the same with
+  `-v ON_ERROR_STOP=0`. The script for the example, given in the same
+  four ways, went on with no error and status 0. After it
+  `ON_ERROR_STOP` was what the caller had set: off when not set, `0`
+  and `on`.
+- M37. On the build of M35, `packages.sql` from `pgrecon flatten`,
+  which writes for PostgreSQL. Two small packages in schemas with
+  quoted names were created; package state was set up on first use,
+  kept between calls and kept apart between the two. Two things
+  failed. A call `f(5)` with overloads for a number and for text was
+  "not unique". A variable named `n#1`, which `flatten` quotes in lower
+  case, was not found when its package was first used. For a Paritas
+  target, use `convert`, which keeps packages as Oracle wrote them
+  (section 4.5).

@@ -21,6 +21,11 @@ _PARITAS_MARK = "paritas postgres enterprise server"
 # by statement and leaves half a schema; stopping first leaves nothing.
 # The setting is NULL where the server does not know it, and NULL would
 # leave the psql variable unset, so it counts as no.
+# The stop is an error, not \quit alone: psql then ends with status 3,
+# and whoever runs the script sees that it was not applied.
+# ON_ERROR_STOP is set in the refusing branch only, so a script that
+# goes on keeps the caller's choice. \quit is for a script pasted into
+# a session, where psql does not stop at an error.
 PARITAS_GUARD = (
     "SELECT lower(version()) LIKE '%" + _PARITAS_MARK + "%'",
     "  AND coalesce(current_setting('paritas.compatible_mode', true), 'none')"
@@ -29,10 +34,10 @@ PARITAS_GUARD = (
     "\\gset",
     "\\if :pgrecon_on_paritas",
     "\\else",
-    "  \\echo 'pgrecon: this server is not Paritas in Oracle mode; nothing was"
-    " created'",
-    "  \\echo 'pgrecon: apply this script through the Oracle port of an"
-    " Oracle-mode Paritas server'",
+    "  \\set ON_ERROR_STOP on",
+    "  DO LANGUAGE plpgsql $$ BEGIN RAISE EXCEPTION 'pgrecon: this server is not"
+    " Paritas in Oracle mode; nothing was created. Apply this script through the"
+    " Oracle port of an Oracle-mode Paritas server.'; END $$;",
     "  \\quit",
     "\\endif",
 )

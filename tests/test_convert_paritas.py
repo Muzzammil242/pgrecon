@@ -115,8 +115,13 @@ def test_paritas_script_opens_with_a_server_guard(staff_db: Path) -> None:
     )
     lines = sql.splitlines()
     otherwise = lines[lines.index("\\else") + 1 : lines.index("\\endif")]
-    assert otherwise[-1] == "  \\quit"
-    assert "through the Oracle port of an Oracle-mode Paritas server" in otherwise[-2]
+    # It ends in an error, so that psql does not report success, and only
+    # the refusing branch touches the caller's ON_ERROR_STOP.
+    assert otherwise[0] == "  \\set ON_ERROR_STOP on"
+    assert otherwise[1].startswith("  DO LANGUAGE plpgsql $$ BEGIN RAISE EXCEPTION")
+    assert "through the Oracle port of an Oracle-mode Paritas server" in otherwise[1]
+    assert otherwise[2:] == ["  \\quit"]
+    assert sql.count("ON_ERROR_STOP") == 1
     # Nothing but comments and the guard comes before the first CREATE.
     first = next(i for i, x in enumerate(lines) if x.startswith("CREATE"))
     assert lines.index("\\endif") < first
