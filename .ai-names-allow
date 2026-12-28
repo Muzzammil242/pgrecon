@@ -1,0 +1,8 @@
+# Files that name a model provider because a feature calls its API.
+# One glob per line, each with its reason.
+src/pgrecon/ai/*           # calls the API behind assessment --ai
+tests/test_ai.py           # tests of that feature
+tools/check_boundaries.py  # keeps the library out of deterministic code
+pyproject.toml             # declares the library as an optional extra
+uv.lock                    # locks it
+README.md                  # names the key a user has to set

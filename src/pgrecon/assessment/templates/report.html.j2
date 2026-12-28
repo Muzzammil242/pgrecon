@@ -98,6 +98,11 @@
 <div class="page">
 
 <h2>Executive summary</h2>
+{% if narrative %}
+{% for paragraph in narrative.executive.split("\n\n") %}
+<p>{{ paragraph }}</p>
+{% endfor %}
+{% else %}
 <p>
   This assessment grades the migration <b>{{ grade }}</b> &mdash; {{ grade_meaning }}.
   The schema <b>{{ schema }}</b> was inventoried offline and analyzed by
@@ -105,6 +110,7 @@
   {{ groups | length }} rules; every finding below carries object-level
   evidence and a concrete remedy.
 </p>
+{% endif %}
 <div class="statgrid">
   <div class="stat"><div class="v">{{ summary.findings }}</div><div class="k">findings</div></div>
   {% for severity, count in by_severity[:2] %}
@@ -213,6 +219,14 @@ the project's shape and deserve design attention first.</p>
   {% endif %}
 </div>
 {% endfor %}
+
+{% if narrative %}
+<h2>Risk outlook</h2>
+<p>{{ narrative.risk_outlook }}</p>
+
+<h2>Recommended approach</h2>
+<p>{{ narrative.approach }}</p>
+{% endif %}
 
 <h2>Effort estimate</h2>
 <table>

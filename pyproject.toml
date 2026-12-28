@@ -38,6 +38,7 @@ dependencies = [
 [project.optional-dependencies]
 report = ["jinja2>=3.1"]
 pdf = ["jinja2>=3.1", "playwright>=1.62.0"]
+ai = ["jinja2>=3.1", "anthropic>=0.122.0"]
 
 [project.scripts]
 pgrecon = "pgrecon.cli:app"

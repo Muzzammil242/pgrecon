@@ -17,8 +17,10 @@ DETERMINISTIC_PACKAGES = (
     "plsql",
     "effort",
     "convert",
+    "flatten",
+    "assessment",
 )
-FORBIDDEN_PREFIXES = ("pgrecon.ai", "pgrecon_report", "anthropic")
+FORBIDDEN_PREFIXES = ("pgrecon.ai", "anthropic")
 
 
 def forbidden_imports(path: Path) -> list[str]:

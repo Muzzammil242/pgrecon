@@ -309,12 +309,33 @@ def assessment(
         str | None,
         typer.Option(help="Website in the footer, next to --prepared-by."),
     ] = None,
+    ai: Annotated[
+        bool,
+        typer.Option(
+            "--ai/--no-ai",
+            help="Let a language model write the prose sections. Sends counts,"
+            " rule titles, the grade, and the effort range to its API; needs"
+            " the ai extra and an API key.",
+        ),
+    ] = False,
+    redact_names: Annotated[
+        bool,
+        typer.Option(
+            "--redact-names/--no-redact-names",
+            help="Keep object names and the client name out of what --ai sends.",
+        ),
+    ] = True,
+    model: Annotated[
+        str | None,
+        typer.Option(envvar="PGRECON_MODEL", help="Model that --ai asks."),
+    ] = None,
 ) -> None:
     """Write the assessment as a graded HTML report, optionally a PDF.
 
     The complete findings list goes to a CSV file beside the report.
     Needs the report extra: pip install "pgrecon[report]".
     """
+    from pgrecon.ai.client import AiUnavailable
     from pgrecon.assessment.data import write_findings_csv
     from pgrecon.assessment.profiles import PROFILES
     from pgrecon.assessment.render import PREPARED_BY, render_html
@@ -325,6 +346,16 @@ def assessment(
             f"unknown profile {profile!r}; choose from {', '.join(PROFILES)}",
             param_hint="--profile",
         )
+    narrate = None
+    if ai:
+        from functools import partial
+
+        from pgrecon.ai.client import MODEL
+        from pgrecon.ai.narrative import generate_narrative
+
+        narrate = partial(
+            generate_narrative, redact_names=redact_names, model=model or MODEL
+        )
     try:
         html = render_html(
             db,
@@ -332,6 +363,7 @@ def assessment(
             profile=profile,
             prepared_by=PREPARED_BY if prepared_by is None else prepared_by,
             website=website,
+            narrate=narrate,
         )
         out.write_text(html, encoding="utf-8")
         typer.echo(f"Wrote {out}")
@@ -343,7 +375,7 @@ def assessment(
 
             html_to_pdf(html, pdf)
             typer.echo(f"Wrote {pdf}")
-    except MissingExtra as exc:
+    except (MissingExtra, AiUnavailable) as exc:
         typer.echo(f"pgrecon: {exc}", err=True)
         raise typer.Exit(1) from exc
 
