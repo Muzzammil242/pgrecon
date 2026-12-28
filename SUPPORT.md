@@ -16,7 +16,12 @@ pgrecon is one of the Paritas tools (https://paritas.tech/tools/).
 
 - Tech Style Ltd (https://tech-style.co) - UK-registered software
   company (ERP consulting, cloud and DevOps, custom software
-  platforms): the full assessment engagement with a narrative report
-  and calibrated estimates, hands-on migration delivery, and
-  enterprise engagements that reach beyond the database migration
+  platforms): assessments carried out and explained by people,
+  estimates calibrated to your project, hands-on migration delivery,
+  and enterprise engagements that reach beyond the database migration
   itself.
+
+The software itself has no commercial edition. The assessment report
+(`pgrecon assessment`) and the package flattener (`pgrecon flatten`)
+are part of pgrecon, under the same license as the rest, and questions
+about them belong in the issues like any other.

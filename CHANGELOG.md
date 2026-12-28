@@ -2,6 +2,28 @@
 
 Release notes are written by hand, grouped by area. Dates use YYYY-MM-DD.
 
+## Unreleased
+
+- New command pgrecon assessment: one inventory as a graded HTML
+  report, or a PDF with --pdf, with the findings in a CSV beside it.
+  It has three calibration profiles for the effort range and a section
+  on license exposure: the edition, the processors, and the separately
+  licensed options the dump shows in use. The name on the cover and in
+  the footer is a setting (--prepared-by, --website).
+- New command pgrecon flatten: Oracle packages as PostgreSQL schemas,
+  with package state in typed session settings and a named refusal for
+  every member that cannot be proven. convert declines packages as
+  before.
+- pgrecon assessment --ai lets a language model write the prose
+  sections. It is off by default, sends no object names and no client
+  name unless asked to, and supplies no number. --model or the
+  variable PGRECON_MODEL names the model.
+- These commands were written by Muzzammil Sarwar in a separate
+  repository and are now part of pgrecon under Apache-2.0.
+- Their libraries are optional extras - report, pdf, and ai - and a
+  command says which one it is missing. The plain install keeps its
+  three dependencies.
+
 ## 0.7.4 - 2026-12-14
 
 - Oracle INTERVAL columns and PL/SQL declarations now convert with

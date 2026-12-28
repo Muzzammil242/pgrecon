@@ -32,6 +32,8 @@ fixed within the week. Email works too: muzzammil@umaish.com.
     dump folder      ->  pgrecon load    ->  local SQLite inventory
     inventory        ->  pgrecon report  ->  findings by severity
     inventory        ->  pgrecon convert ->  PostgreSQL DDL + residue
+    inventory        ->  pgrecon flatten ->  packages as schemas + residue
+    inventory        ->  pgrecon assessment -> graded HTML or PDF report
 
 Every finding is produced by a rule with a stable id running a query
 against the inventory. Same dump in, same findings out; nothing is
@@ -176,6 +178,41 @@ describe, and every run prints its assumptions. The rates are a
 deliberately conservative default calibration; treat the output as a
 scoping instrument, not a quote.
 
+## The assessment report
+
+    pip install "pgrecon[report]"
+    pgrecon assessment --db sample.db --client "Example Ltd"
+
+`pgrecon report` lists findings for the person doing the work;
+`pgrecon assessment` writes the same facts as a document for the
+person deciding about it: a grade, the estate, the migration hot
+spots, the license exposure the dump shows, the findings with their
+remedies, and the effort range. The complete findings list goes to a
+CSV beside the HTML file.
+
+- `--pdf report.pdf` prints it through headless Chromium. That needs
+  the extra `pgrecon[pdf]` and one `playwright install chromium`.
+- `--profile enterprise` prices the same components with slower rates
+  and a larger share for testing, for a regulated organization;
+  `--profile nimble` does the opposite for a small, automated one. The
+  report names the profile and its rates. These are starting points,
+  not measurements.
+- `--prepared-by "Your Company" --website example.com` puts your name
+  on the cover and in the footer. The default is Tech Style, where the
+  report was written.
+- `--ai` lets a language model write the prose sections. It is off by
+  default, needs the extra `pgrecon[ai]` and an API key in
+  `ANTHROPIC_API_KEY`, and sends counts, rule titles, the grade, and
+  the effort range to the API. Object names and the client name are
+  left out unless `--no-redact-names` is given. No number in the
+  report comes from the model. It asks `claude-opus-5-6`; `--model` or
+  the variable `PGRECON_MODEL` names another one, which an account
+  with zero data retention needs, because that model keeps requests
+  for 30 days.
+
+Everything but `--ai` runs offline. The extras are optional: a plain
+`pip install pgrecon` still brings three dependencies.
+
 ## Converting
 
     uv run pgrecon convert --db sample.db
@@ -205,7 +242,21 @@ ORDER BY - the work that needs a person is refused by name, never
 guessed at, and a routine that calls a refused routine is refused
 with it.
 
-Two rules hold everywhere. Nothing invalid ships: CI applies the
+Packages have a command of their own:
+
+    uv run pgrecon flatten --db sample.db
+
+It turns each package into a PostgreSQL schema of the same name.
+Members go through the same rewriter as standalone routines; package
+variables become typed session settings behind generated getters and
+setters, set up by the package's own initialization block on first
+use. It writes `packages.sql` and `packages_residue.txt`, and a member
+it cannot prove is refused by name along with the members calling it.
+Apply `packages.sql` after the converted schema. One difference stays
+and is noted in the residue: a session setting rolls back with its
+transaction, an Oracle package variable does not.
+
+Two rules hold for `convert`. Nothing invalid ships: CI applies the
 bundled sample's conversion to live PostgreSQL 16, 17, and 18 on
 every commit (the live-apply job in ci.yml), and development applies every change
 the same way, check_function_bodies on, before it lands. Nothing is
@@ -254,11 +305,10 @@ nightly against PostgreSQL 16 and 18 (fuzz.yml); locally:
 ## Paritas tools and commercial support
 
 pgrecon is one of the [Paritas tools](https://paritas.tech/tools/).
-Commercial migration assessment and delivery, built on this core, is
-available through [Tech Style](https://tech-style.co): narrative
-reports with per-finding remedies, effort estimation, and hands-on
-Oracle to PostgreSQL migration work. The core stays open under
-Apache-2.0. See [SUPPORT.md](SUPPORT.md) for the full support and
+The whole tool is open under Apache-2.0, the assessment report and the
+package flattener included. Commercial assessment and delivery, with
+people who do the work, is available through
+[Tech Style](https://tech-style.co). See [SUPPORT.md](SUPPORT.md) for the full support and
 partner directory.
 
 ## Acknowledgements
