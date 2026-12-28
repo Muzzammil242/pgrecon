@@ -29,7 +29,7 @@ A statement about what a Paritas server does is one of two kinds:
 
 - measured - the statement was run against a Paritas server and the
   result was seen. Section 9 holds every measurement, numbered M1 to
-  M29, and a statement elsewhere in the note names the number.
+  M34, and a statement elsewhere in the note names the number.
 - `[not measured]` - it has not been run here. It is an assumption
   the design leans on, to be measured before anyone relies on it.
 
@@ -103,8 +103,8 @@ type is kept as declared:
 | BINARY_FLOAT, BINARY_DOUBLE | real, double precision | unchanged | accepted (M3) |
 | VARCHAR2(n BYTE or CHAR) | varchar(n) | VARCHAR2(n BYTE) or VARCHAR2(n CHAR) | accepted (M3) |
 | CHAR(n BYTE or CHAR) | char(n) | CHAR(n BYTE) or CHAR(n CHAR) | accepted (M3) |
-| NVARCHAR2(n) | varchar(n) | VARCHAR2(n CHAR), with a note | NVARCHAR2 refused (M4) |
-| NCHAR(n) | char(n) | CHAR(n CHAR), with a note | NCHAR accepted, its width counted in bytes (M15) |
+| NVARCHAR2(n) | varchar(n) | NVARCHAR2(n), with a note | accepted, n counts characters (M32); refused by earlier builds (M4) |
+| NCHAR(n) | char(n) | NCHAR(n), with a note | accepted, n counts characters (M32); bytes on earlier builds (M15) |
 | CLOB, NCLOB, BLOB | text, text, bytea | unchanged | accepted (M3) |
 | RAW(n) | bytea | RAW(n) | accepted (M3) |
 | LONG, LONG RAW | text, bytea | unchanged | accepted (M3); usable in conditions (M16) |
@@ -119,17 +119,17 @@ type is kept as declared:
 
 "Accepted" is a `CREATE TABLE` that returned no error. The notes the
 converter attaches to NVARCHAR2, to NCHAR, to TIMESTAMP precision and
-offsets, and to XMLTYPE state what was measured (M4, M15, M17, M18,
-M19). One thing in them is still open, XML schemas, and the XMLTYPE
-note says so with "not yet checked on a Paritas server". A LONG or
-LONG RAW column carries no note (M16).
+offsets, and to XMLTYPE state what was measured (M17, M18, M19, M32).
+One thing in them is still open, XML schemas, and the XMLTYPE note
+says so with "not yet checked on a Paritas server". A LONG or LONG
+RAW column carries no note (M16).
 
 Consequences:
 
-- The length semantics are always written out, so the result does not
-  depend on the server's `nls_length_semantics`, and the residue note
-  about BYTE-sized columns accepting more text than Oracle is not
-  needed for Paritas.
+- The length semantics of VARCHAR2 and CHAR are always written out, so
+  the result does not depend on the server's `nls_length_semantics`, and
+  the residue note about BYTE-sized columns accepting more text than
+  Oracle is not needed for Paritas.
 - The note "Oracle DATE carries a time of day" is not needed.
 - A dump made by an older extraction script has no CHAR_USED fact. For
   such a column the width is written without a unit. The server read
@@ -153,7 +153,9 @@ These forms were applied to the server:
 | Oracle form | What is written | On Paritas |
 |---|---|---|
 | `DEFAULT seq.NEXTVAL` | `DEFAULT nextval('seq')` | accepted (M7) |
-| Oracle partition clauses | `PARTITION BY` + `PARTITION OF` children; a date bound is a `TIMESTAMP` literal | accepted (M8, M9) |
+| Range and list partitions without INTERVAL | `PARTITION BY` + `PARTITION OF` children; a date bound is a `TIMESTAMP` literal | accepted (M8, M9) |
+| Range partitions with INTERVAL | Oracle's partition list and its `INTERVAL` clause | accepted; the server makes the next partition itself (M30) |
+| Hash partitions, on either level | Oracle's partition list | accepted; rows stand where `ORA_HASH` puts them (M31) |
 | `CREATE SYNONYM` | a view over the target, or residue | view accepted (M9) |
 | `CONNECT BY` in a view | `WITH RECURSIVE` | accepted (M9) |
 | Materialized view with BUILD / REFRESH | PostgreSQL form | accepted (M9) |
@@ -163,9 +165,31 @@ These forms were applied to the server:
 | Storage clauses, tablespaces | never emitted | nothing is applied |
 | Identity column on bigint | unchanged | accepted (M6); on NUMBER `[not measured]` |
 
-Whether Paritas would also take the Oracle form of each row is
+Whether Paritas would also take the Oracle form of the other rows is
 `[not measured]`. Until it is, the PostgreSQL form is the one known to
 apply.
+
+Partitions in Oracle's words need the build of M30. The name of each
+partition is quoted and its bound is the text the dictionary holds.
+Limits, each with a residue line where the converter can see it:
+
+- An interval or hash key that is an identity column is written as
+  `bigint`, and the server refuses both there (M30, M31). So it does
+  a hash key of a national type, subpartitions below hash partitions,
+  and a list key of more than one column `[not measured]`. Such a
+  table is written as for PostgreSQL: it loses the interval, or its
+  rows may stand in another hash partition than on Oracle.
+- A partition the server makes in a table with subpartitions gets one
+  subpartition for every value. The dump does not hold the table's
+  subpartition template.
+- A row that needs a new partition is refused with ORA-00054 in the
+  transaction that created the table (M30). The script commits each
+  statement, so a load that follows it is not affected; `psql
+  --single-transaction` over both is.
+- An `UPDATE` that would move a row to another partition is refused
+  with ORA-14402, also after `ALTER TABLE .. ENABLE ROW MOVEMENT`
+  (M30). The dump does not hold a table's row movement setting, so
+  the residue does not say which tables had it on.
 
 ### 4.5 Conversion: what is kept as Oracle wrote it
 
@@ -178,6 +202,9 @@ these are written into the script as the Oracle source holds them:
 | Package specification and body | `CREATE OR REPLACE` and the source text, ended by `/` | created and called (M24, M28); see the refusals below |
 | Object type, with its body | the same; `TABLE OF` and `VARRAY` types too | created and used as column types (M25, M28) |
 | Trigger with `PRAGMA AUTONOMOUS_TRANSACTION` | the same, and `ALTER TABLE .. DISABLE TRIGGER` when Oracle had it disabled | created; the row it writes stays when the firing statement is rolled back (M29); an earlier build did not know the pragma (M26) |
+| Function or procedure that calls a supplied package the server has | the same, when nothing else in it is in the way | created (M33) |
+| Function that lets NO_DATA_FOUND out | the same | gives NULL when called from SQL; the PL/pgSQL form raises an error (M34) |
+| Procedure with COMMIT or ROLLBACK and an exception handler | the same | runs; the PL/pgSQL form undid its work and reported nothing (M34) |
 | Global temporary table | a plain table and a residue line, as for PostgreSQL | the Oracle form makes a table that lasts one session (M23) |
 
 Only two things are changed in a kept unit: `CREATE OR REPLACE` is put
@@ -196,8 +223,26 @@ changed by `ALTER TYPE` after it was created (its source then holds
 more than one statement), or when it uses a type that was itself
 declined.
 
+The supplied packages in question are `DBMS_CRYPTO`, `DBMS_SQL`,
+`DBMS_TRANSACTION`, `UTL_COMPRESS`, `UTL_ENCODE`, `UTL_FILE`,
+`UTL_MATCH` and `UTL_URL`, and the function `ORA_HASH`. A unit that
+calls a member the server does not run is declined and the residue
+names the member: `DBMS_SQL.RETURN_RESULT` and `GET_NEXT_RESULT`, and
+`SAVEPOINT`, `ROLLBACK_SAVEPOINT`, `PURGE_MIXED` and
+`PURGE_LOST_DB_ENTRY` of `DBMS_TRANSACTION` (M33). Two packages need
+more than the script holds, and the residue says so: `UTL_FILE` opens
+files through DIRECTORY objects, and `DBMS_CRYPTO` is closed to
+everyone but the administrator until it is granted.
+
 Limits of this slice:
 
+- A trigger or view that calls a supplied package is still declined.
+  Its residue line says the server has the package.
+- NULL for a missing row covers the function SQL calls. When that
+  function calls a second one and the exception comes from there, the
+  query fails with ORA-01403 (M34).
+- A procedure that ends a transaction works only when it is called
+  outside an open one, in either form (M34).
 - A function, procedure, trigger or view that calls a kept package or
   uses a kept type is still declined, as it is for PostgreSQL. The
   residue line says the unit it leans on is kept.
@@ -308,18 +353,20 @@ applied with no error" proves for stored code on Paritas is
 4. `TIMESTAMP WITH TIME ZONE`: the instant is kept, the offset a value
    was written with is not; it reads back in the session time zone
    (M18). The converter warns about it.
-5. NVARCHAR2 and NCHAR columns land in the database character set. A
-   column declared NCHAR(n) on the server would be n bytes wide (M15),
-   so the converter writes CHAR(n CHAR).
+5. NVARCHAR2 and NCHAR columns keep their types, and land in the
+   database character set, so that set must hold their characters.
+   The width counts characters (M32). Builds before the one of M30
+   refuse `NVARCHAR2` (M4) and count the width of `NCHAR` in bytes
+   (M15); a script written now needs the later build.
 6. A foreign key from a `NUMBER(10)` column to a `bigint` identity key
    is refused, and one from a `bigint` column is accepted (M6).
    pgrecon writes `bigint` for an identity column and for the columns
    that reference it, so both sides agree.
 7. Stand-alone functions and procedures and ordinary triggers are
-   still rewritten to plpgsql. The example's one function, a count
-   over a NUMBER column, was created and returned the right counts
-   (M9, M10). Bodies that read VARCHAR2 and DATE columns or raise
-   errors are `[not measured]`.
+   still rewritten to plpgsql, but for those section 4.5 keeps. The
+   example's one function, a count over a NUMBER column, was created and
+   returned the right counts (M9, M10). Bodies that read VARCHAR2 and
+   DATE columns or raise errors are `[not measured]`.
 8. The script applied to the wrong server. A Paritas script applied to
    PostgreSQL fails at the first `VARCHAR2`; the guard is there to stop
    it before that. A PostgreSQL script applied to Paritas has no guard,
@@ -328,7 +375,8 @@ applied with no error" proves for stored code on Paritas is
    an autonomous trigger goes into the script unread, so whatever
    the server does not take fails at apply time and not before.
    Section 6 lists what the measured builds refused, and it
-   depends on the build. The example's package body declares a
+   depends on the build. A kept function or procedure can be refused
+   in the same way. The example's package body declares a
    collection of a cursor's row type. The earlier of the two
    builds refused the body, so the example script applied there
    with that one error (M28); on the later build it applied with
@@ -338,26 +386,26 @@ applied with no error" proves for stored code on Paritas is
 
 ## 6. Other constructs
 
-Two development builds were measured, the second later than the
-first. The first refused these, each written as Oracle writes it;
-the last column says what the second did.
+Three development builds were measured, each later than the one
+before. The first refused these, each written as Oracle writes it;
+the last two columns say what the later ones did.
 The assessment does not look for them yet, so it has no
 Paritas-only findings. What Oracle answers for the two marked lines
 is `[not measured]`; the others are forms Oracle's own
 documentation gives, and none of them was run on Oracle here.
 
-| Statement | The server's answer | Later build (M29) |
-|---|---|---|
-| `CREATE TABLE t (c NVARCHAR2(20))` | ORA-00902 (M4) | not tried |
-| `PRAGMA AUTONOMOUS_TRANSACTION;` in a trigger or a procedure | `WARNING: compilation error`, `HINT: type "autonomous_transaction" does not exist`; the unit is created and fails when used, with ORA-04098 for the trigger and ORA-06575 for the procedure (M26) | works: the row written stays after a rollback |
-| `CREATE GLOBAL TEMPORARY TABLE .. ON COMMIT DELETE ROWS` | accepted with `WARNING: GLOBAL is deprecated in temporary table creation`; another session gets `relation .. does not exist` (M23) | the same warning |
-| `l_row c%ROWTYPE;` and `TYPE t IS TABLE OF c%ROWTYPE;` where `c` is a cursor declared in the same block | `relation "c" does not exist`; an error for a package body, a compilation warning for a procedure, which then fails with ORA-06575 (M28) | works |
-| `CURSOR c RETURN emp%ROWTYPE;` in a package specification | `syntax error at or near "return"` (M24) | the same |
-| `TYPE t_cur IS REF CURSOR;` in a package specification | `syntax error at or near "ref"` (M24) | the same |
-| `ALTER TRIGGER t ENABLE;` | `syntax error at or near "ENABLE"`; `ALTER TABLE .. DISABLE TRIGGER t` works (M26) | the same, also for `DISABLE` |
-| A type method that reads `addr.city`, an attribute of an attribute, without `SELF` | created; the call fails with `"addr"."city": invalid identifier`; `SELF.addr.city` works (M25) | the same |
-| `SELECT pk.c_rate FROM dual`, a package constant read in SQL | `"pk"."c_rate": invalid identifier` (M24); Oracle `[not measured]` | the same |
-| `CAST(7.5 AS DECIMAL)`, `AS NUMERIC`, `AS DEC`, `AS DECIMAL(*)` | 8 (M27); Oracle `[not measured]` | 8 |
+| Statement | The server's answer | Later build (M29) | Third build (M30 to M34) |
+|---|---|---|---|
+| `CREATE TABLE t (c NVARCHAR2(20))` | ORA-00902 (M4) | not tried | accepted (M32) |
+| `PRAGMA AUTONOMOUS_TRANSACTION;` in a trigger or a procedure | `WARNING: compilation error`, `HINT: type "autonomous_transaction" does not exist`; the unit is created and fails when used, with ORA-04098 for the trigger and ORA-06575 for the procedure (M26) | works: the row written stays after a rollback | not tried alone; the example's trigger is created |
+| `CREATE GLOBAL TEMPORARY TABLE .. ON COMMIT DELETE ROWS` | accepted with `WARNING: GLOBAL is deprecated in temporary table creation`; another session gets `relation .. does not exist` (M23) | the same warning | the same: warning, and gone in the next session |
+| `l_row c%ROWTYPE;` and `TYPE t IS TABLE OF c%ROWTYPE;` where `c` is a cursor declared in the same block | `relation "c" does not exist`; an error for a package body, a compilation warning for a procedure, which then fails with ORA-06575 (M28) | works | not tried alone; the example's package is created |
+| `CURSOR c RETURN emp%ROWTYPE;` in a package specification | `syntax error at or near "return"` (M24) | the same | the same |
+| `TYPE t_cur IS REF CURSOR;` in a package specification | `syntax error at or near "ref"` (M24) | the same | accepted |
+| `ALTER TRIGGER t ENABLE;` | `syntax error at or near "ENABLE"`; `ALTER TABLE .. DISABLE TRIGGER t` works (M26) | the same, also for `DISABLE` | the same, also for `DISABLE` |
+| A type method that reads `addr.city`, an attribute of an attribute, without `SELF` | created; the call fails with `"addr"."city": invalid identifier`; `SELF.addr.city` works (M25) | the same | the same |
+| `SELECT pk.c_rate FROM dual`, a package constant read in SQL | `"pk"."c_rate": invalid identifier` (M24); Oracle `[not measured]` | the same | the same |
+| `CAST(7.5 AS DECIMAL)`, `AS NUMERIC`, `AS DEC`, `AS DECIMAL(*)` | 8 (M27); Oracle `[not measured]` | 8 | 8; `AS DECIMAL(*)` not tried |
 
 ## 7. First slice
 
@@ -381,6 +429,11 @@ One commit each, each with tests:
    wrote them: section 4.5.
 10. A cast to `NUMBER` without digits written as `NUMBER`: section
     5, item 2.
+11. The INTERVAL clause and hash partitions in Oracle's words, and
+    NVARCHAR2 and NCHAR kept: sections 4.3 and 4.4.
+12. Functions and procedures kept as Oracle wrote them where the
+    PL/pgSQL form would act otherwise or where they call a supplied
+    package the server has: section 4.5.
 
 ## 8. To be measured
 
@@ -396,6 +449,12 @@ On the Paritas server, still owed:
   cursor variable, a pipelined function, a type with a map or order
   method, a nested table stored with its own storage clause.
 - XML schemas, and a load through ora2pg.
+- `UTL_FILE` reading or writing a file: it needs a DIRECTORY object,
+  which lives outside a scratch schema, so none was created. Only the
+  refusal of a missing one was seen (M33).
+- `GRANT EXECUTE ON DBMS_CRYPTO`, and any kept unit run by a user who
+  is not the administrator.
+- National strings in a database whose character set is not UTF8.
 - A larger schema than the example. One small dump applying clean
   says little about what a real one meets.
 
@@ -419,7 +478,12 @@ Known and not yet fixed in the converter:
   5, item 9), and a name qualified with the owner inside it is left
   as written.
 - The inventory does not hold whether a global temporary table
-  keeps its rows to the end of the transaction or of the session.
+  keeps its rows to the end of the transaction or of the session, a
+  table's row movement setting, its subpartition template, or the
+  DIRECTORY objects.
+- Supplied packages outside the list of section 4.5 are still
+  reported as something to map to PostgreSQL; whether the server has
+  them is `[not measured]`.
 - A name that needs quotes on the target and stands unquoted in a
   stored code body is left as written (section 5, item 1).
 - The check for colliding names folds names as PostgreSQL does
@@ -440,6 +504,8 @@ note was written, so no expected value is given):
   `CAST(7.5 AS NUMBER(*))`. Only 7.5 for `CAST(7.5 AS NUMBER)` is
   given (section 2).
 - `SELECT pk.c_rate FROM dual` for a constant of a package.
+- `ORA_HASH` and the hash partition of a set of numbers, strings and
+  dates, to compare with the placement of M31.
 
 ## 9. Measured on Paritas
 
@@ -450,7 +516,8 @@ statement returned no error; unless a line says more, nothing was
 read back. M10 to M28 were run on one of the two ports, in a UTF8
 database; "two-byte character" there means a letter that takes two
 bytes in UTF8. M29 was run the same way on a later development
-build of the same version, also in December 2026.
+build of the same version, and M30 to M34 on a third, later than
+both, all in December 2026.
 
 - M1. On both ports `select version()` returned `PostgreSQL 18.7
   (Paritas Postgres Enterprise Server 1.0.0) on <host>, compiled by
@@ -718,3 +785,61 @@ build of the same version, also in December 2026.
   refused because no partition holds today's date; the example's
   table is partitioned by interval in Oracle and the script creates
   only the partitions that existed, as its residue line says.
+- M30. On the third build. The example's `sales` table, written with
+  its `INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'))` clause and the bounds
+  as the dictionary holds them, was accepted with 7 partitions. A row
+  dated 2030-01-15, years past the last bound, was taken and the
+  table then had 8. The call M29 saw refused, a sale dated today,
+  worked. The example script applied with no error, all 32
+  statements; it is shorter than in M29 because the partitions are
+  part of their table. Intervals of `NUMTODSINTERVAL(1,'DAY')` on a
+  TIMESTAMP(6) key, `INTERVAL '7' DAY` and 100 on a NUMBER(10)
+  identity key worked as well. A `bigint` key was refused with
+  ORA-14751. A table with list or hash subpartitions was accepted,
+  and a new partition came with one subpartition. An insert that
+  needs a new partition failed with ORA-00054 in the transaction that
+  created the table. An `UPDATE` that changes a row's partition
+  failed with ORA-14402, before and after `ENABLE ROW MOVEMENT`.
+  `TYPE t_cur IS REF CURSOR;` in a package specification was
+  accepted; the other forms of section 6 answered as its last column
+  says.
+- M31. `PARTITION BY HASH (k) (PARTITION "H1", ..)` was accepted for
+  keys of NUMBER, VARCHAR2, CHAR, DATE, TIMESTAMP(6), TIMESTAMP(6)
+  WITH LOCAL TIME ZONE, RAW, FLOAT and BINARY_DOUBLE and for a key of
+  two columns, and as the second level below range and list. Of 200
+  numbers in 4 partitions, each stood in the partition with the
+  number `ORA_HASH(k, 3)` gives, and so did 100 strings in 2
+  partitions. That is the server agreeing with itself; no value was
+  compared with Oracle. A `bigint` key and an NVARCHAR2 key were
+  refused, and so were subpartitions below hash partitions, with
+  ORA-00439, and a TIMESTAMP(6) WITH TIME ZONE key, with ORA-03001. The
+  PostgreSQL form the converter writes for the first three, `PARTITION
+  OF .. WITH (MODULUS .., REMAINDER ..)`, was accepted.
+- M32. `NVARCHAR2(5)` and `NCHAR(3)` columns were accepted. They took
+  5 and 3 characters of two bytes each and refused 6 and 4. A column
+  of NVARCHAR2(3) took 3 characters of three bytes, was indexed and
+  was found by its value.
+- M33. `DBMS_CRYPTO.HASH`, `UTL_COMPRESS.LZ_COMPRESS` and
+  `LZ_UNCOMPRESS`, `UTL_ENCODE.BASE64_ENCODE`, `UTL_URL.ESCAPE`,
+  `UTL_MATCH.EDIT_DISTANCE`, `ORA_HASH` and
+  `DBMS_TRANSACTION.LOCAL_TRANSACTION_ID` answered in a query. A
+  procedure ran a query with a bind variable through `DBMS_SQL`, and
+  one ended its transaction with `DBMS_TRANSACTION.COMMIT`. A
+  procedure that appends a line with `UTL_FILE` was created; its call
+  failed with ORA-29280 because no DIRECTORY object exists. The six
+  members section 4.5 names were refused. By the catalog, `PUBLIC`
+  has no right to use `DBMS_CRYPTO` and has it for the others looked
+  at; `DBMS_SQL` was not among them.
+- M34. A function whose `SELECT INTO` finds no row, called from a
+  query, returned NULL when written as Oracle writes it, and failed
+  with "query returned no rows" in PL/pgSQL. One that raises
+  NO_DATA_FOUND itself returned NULL too. A function that calls the
+  first made the query fail with ORA-01403, and a block that calls it
+  caught NO_DATA_FOUND. A procedure with COMMIT and a handler that
+  rolls back, in Oracle's words, kept the committed row and the
+  handler's work. In PL/pgSQL its insert was gone after a call that
+  reported no error. Called inside an open transaction, the Oracle
+  form failed with "invalid transaction termination".
+  A script converted from six such units was applied with no error:
+  three kept units and two in PL/pgSQL were created and called, and
+  the one that calls `DBMS_SQL.RETURN_RESULT` was in the residue.
