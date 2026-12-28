@@ -16,15 +16,23 @@ class Target(StrEnum):
 
 _PARITAS_MARK = "paritas postgres enterprise server"
 
-# Run by psql before the first CREATE of a Paritas script. A Paritas
-# script on plain PostgreSQL fails statement by statement and leaves
-# half a schema; stopping first leaves nothing.
+# Run by psql before the first CREATE of a Paritas script, which is
+# written for Oracle mode only. On plain PostgreSQL it fails statement
+# by statement and leaves half a schema; stopping first leaves nothing.
+# The setting is NULL where the server does not know it, and NULL would
+# leave the psql variable unset, so it counts as no.
 PARITAS_GUARD = (
-    "SELECT lower(version()) LIKE '%" + _PARITAS_MARK + "%' AS pgrecon_on_paritas",
+    "SELECT lower(version()) LIKE '%" + _PARITAS_MARK + "%'",
+    "  AND coalesce(current_setting('paritas.compatible_mode', true), 'none')"
+    " = 'oracle'",
+    "  AS pgrecon_on_paritas",
     "\\gset",
     "\\if :pgrecon_on_paritas",
     "\\else",
-    "  \\echo 'pgrecon: this script is for Paritas and this server is not one'",
+    "  \\echo 'pgrecon: this server is not Paritas in Oracle mode; nothing was"
+    " created'",
+    "  \\echo 'pgrecon: apply this script through the Oracle port of an"
+    " Oracle-mode Paritas server'",
     "  \\quit",
     "\\endif",
 )

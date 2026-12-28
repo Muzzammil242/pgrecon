@@ -35,8 +35,10 @@ Release notes are written by hand, grouped by area. Dates use YYYY-MM-DD.
   writes for Paritas, an Oracle-compatible distribution of PostgreSQL
   18. Its output may change, and it has not been checked against Oracle
   Database 21c. --server-version takes what select version() returns
-  and refuses the wrong target. PostgreSQL stays the default, and what
-  is written for it does not change.
+  and refuses the wrong target. The script is for the Oracle port of a
+  server in Oracle mode and stops before it creates anything on any
+  other server. PostgreSQL stays the default, and what is written for
+  it does not change.
 - For Paritas, columns keep their Oracle types, NVARCHAR2 and NCHAR
   included. Packages, object types and autonomous triggers are written
   as the Oracle source holds them, and so is a routine that calls a

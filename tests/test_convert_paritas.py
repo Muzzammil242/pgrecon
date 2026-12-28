@@ -101,14 +101,28 @@ def test_server_kind_from_version_text(text: str, expected: Target | None) -> No
 
 
 def test_paritas_script_opens_with_a_server_guard(staff_db: Path) -> None:
-    lines = convert_schema(staff_db, Target.PARITAS).sql.splitlines()
-    guard = lines.index("\\if :pgrecon_on_paritas")
-    assert lines[guard - 1] == "\\gset"
-    assert "paritas postgres enterprise server" in lines[guard - 2]
-    assert lines[guard + 3] == "  \\quit"
-    first_create = next(i for i, x in enumerate(lines) if x.startswith("CREATE"))
-    assert lines.index("\\endif") < first_create
-    assert "\\if" not in convert_schema(staff_db).sql
+    # The product and its mode are both looked at, and a server that
+    # does not know the setting answers NULL, which is not Oracle mode.
+    sql = convert_schema(staff_db, Target.PARITAS).sql
+    assert (
+        "SELECT lower(version()) LIKE '%paritas postgres enterprise server%'\n"
+        "  AND coalesce(current_setting('paritas.compatible_mode', true),"
+        " 'none') = 'oracle'\n"
+        "  AS pgrecon_on_paritas\n"
+        "\\gset\n"
+        "\\if :pgrecon_on_paritas\n"
+        "\\else\n" in sql
+    )
+    lines = sql.splitlines()
+    otherwise = lines[lines.index("\\else") + 1 : lines.index("\\endif")]
+    assert otherwise[-1] == "  \\quit"
+    assert "through the Oracle port of an Oracle-mode Paritas server" in otherwise[-2]
+    # Nothing but comments and the guard comes before the first CREATE.
+    first = next(i for i, x in enumerate(lines) if x.startswith("CREATE"))
+    assert lines.index("\\endif") < first
+    assert not any(lines[lines.index("\\endif") + 1 : first])
+    plain = convert_schema(staff_db).sql
+    assert "\\if" not in plain and "current_setting" not in plain
 
 
 def _convert_args(db: Path, tmp_path: Path) -> list[str]:

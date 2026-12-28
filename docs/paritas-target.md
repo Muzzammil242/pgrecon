@@ -60,8 +60,8 @@ stays true for a Paritas target.
      uses it: given alone it picks the target, given with `--target` it
      refuses a mismatch before anything is written.
   2. A script written for Paritas opens with a guard that `psql` runs
-     at apply time. It stops the apply when the server is not Paritas,
-     before the first `CREATE`.
+     at apply time. It stops the apply when the server is not Paritas
+     in Oracle mode, before the first `CREATE`.
 
 ## 4. Stage by stage
 
@@ -73,12 +73,19 @@ stays true for a Paritas target.
 - `SHOW paritas.compatible_mode` gives `oracle` in an Oracle cluster
   (M1).
 - Both ports of the measured cluster (`port` and `paritas.port`)
-  reported Oracle mode (M1). A script is therefore not made safe by
-  the port it is applied through; the guard looks at the product, not
-  at the port.
+  reported Oracle mode (M1).
+- Apply the script through the Oracle port, the one `paritas.port`
+  names, of a server in Oracle mode:
+  `psql -h <host> -p <Oracle port> -d <database> -f schema_pg.sql`.
+  The guard goes on only when `version()` names Paritas and
+  `current_setting('paritas.compatible_mode', true)` is `oracle`; a
+  server that does not know the setting gives NULL, which counts as
+  no. The guard cannot tell the two ports of an Oracle-mode server
+  apart (M1), so the port is for the reader to get right.
 - The guard uses `psql` meta commands (`\gset`, `\if`, `\quit`). The
-  Paritas `psql` runs them (M2); that the guard stops the script on a
-  stock PostgreSQL is `[not measured]`.
+  Paritas `psql` runs them (M2), and the guard stops the script when
+  the setting is not known (M35). That it stops the script on a stock
+  PostgreSQL or on Paritas in PostgreSQL mode is `[not measured]`.
 
 ### 4.2 Assessment (rules, report, estimate)
 
@@ -443,7 +450,8 @@ One commit each, each with tests:
 
 On the Paritas server, still owed:
 
-- The guard run against a stock PostgreSQL (it must stop the script).
+- The guard run against a stock PostgreSQL and against a Paritas server
+  in PostgreSQL mode (it must stop the script on both).
 - Results of the rewrites the example does not use: NULL-safe `||`,
   day arithmetic, `DECODE`, and check conditions and defaults that
   hold expressions: section 5, item 2.
@@ -521,7 +529,8 @@ read back. M10 to M28 were run on one of the two ports, in a UTF8
 database; "two-byte character" there means a letter that takes two
 bytes in UTF8. M29 was run the same way on a later development
 build of the same version, and M30 to M34 on a third, later than
-both, all in December 2026.
+both, all in December 2026. From M35 on, every check goes through the
+Oracle port.
 
 - M1. On both ports `select version()` returned `PostgreSQL 18.7
   (Paritas Postgres Enterprise Server 1.0.0) on <host>, compiled by
@@ -847,3 +856,10 @@ both, all in December 2026.
   A script converted from six such units was applied with no error:
   three kept units and two in PL/pgSQL were created and called, and
   the one that calls `DBMS_SQL.RETURN_RESULT` was in the residue.
+- M35. On a later development build, through the Oracle port, the
+  script for the example was applied with the guard that looks at the
+  product and the mode: it went on, and no statement failed. The same
+  script with the name of the setting changed to one the server does
+  not know stopped at the guard, and the schema was still empty.
+  `SET paritas.compatible_mode` was refused: the mode belongs to the
+  cluster and cannot be changed for a session.
