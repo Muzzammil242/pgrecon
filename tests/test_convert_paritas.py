@@ -1145,3 +1145,126 @@ def test_paritas_falls_back_to_the_postgres_partition_form(
     reasons = _reasons(result, "EV")
     assert len(reasons) == 1
     assert "PostgreSQL's words" in reasons[0] and reason in reasons[0]
+
+
+def _units_db(tmp_path: Path, units: tuple[tuple[str, str, str], ...]) -> Path:
+    from pgrecon.inventory.loader import _analyze_plsql
+
+    db = tmp_path / "inv.db"
+    conn = open_db(db)
+    for name, otype, text in units:
+        conn.execute(
+            "INSERT INTO objects (owner, name, type, status)"
+            " VALUES ('HR', ?, ?, 'VALID')",
+            (name, otype),
+        )
+        for i, line in enumerate(text.splitlines(keepends=True), start=1):
+            conn.execute(
+                "INSERT INTO source (owner, name, type, line, text)"
+                " VALUES ('HR', ?, ?, ?, ?)",
+                (name, otype, i, line),
+            )
+    _analyze_plsql(conn)
+    conn.commit()
+    conn.close()
+    return db
+
+
+_WRITE_LOG = """PROCEDURE hr.write_log(p_text VARCHAR2) IS
+  f UTL_FILE.FILE_TYPE;
+BEGIN
+  f := UTL_FILE.FOPEN('LOGS', 'a.log', 'a');
+  UTL_FILE.PUT_LINE(f, p_text);
+  UTL_FILE.FCLOSE(f);
+END;
+"""
+_SHOW_ROWS = """PROCEDURE show_rows(p_c INTEGER) IS
+BEGIN
+  DBMS_SQL.RETURN_RESULT(p_c);
+END;
+"""
+_TRY_SAVE = """PROCEDURE try_save(p_id NUMBER) IS
+BEGIN
+  INSERT INTO acct VALUES (p_id);
+  COMMIT;
+EXCEPTION
+  WHEN OTHERS THEN
+    ROLLBACK;
+END;
+"""
+_SAVE_ONE = """PROCEDURE save_one(p_id NUMBER) IS
+BEGIN
+  INSERT INTO acct VALUES (p_id);
+  COMMIT;
+END;
+"""
+_NAME_OF = """FUNCTION name_of(p_id NUMBER) RETURN VARCHAR2 IS
+  v VARCHAR2(10);
+BEGIN
+  SELECT name INTO v FROM acct WHERE id = p_id;
+  RETURN v;
+END;
+"""
+_ADD_ONE = """FUNCTION add_one(p NUMBER) RETURN NUMBER IS
+BEGIN
+  RETURN p + 1;
+END;
+"""
+
+
+@pytest.fixture
+def units_db(tmp_path: Path) -> Path:
+    return _units_db(
+        tmp_path,
+        (
+            ("WRITE_LOG", "PROCEDURE", _WRITE_LOG),
+            ("SHOW_ROWS", "PROCEDURE", _SHOW_ROWS),
+            ("TRY_SAVE", "PROCEDURE", _TRY_SAVE),
+            ("SAVE_ONE", "PROCEDURE", _SAVE_ONE),
+            ("NAME_OF", "FUNCTION", _NAME_OF),
+            ("ADD_ONE", "FUNCTION", _ADD_ONE),
+        ),
+    )
+
+
+def test_paritas_keeps_a_unit_that_calls_a_supplied_package(units_db: Path) -> None:
+    result = convert_schema(units_db, Target.PARITAS)
+    assert (
+        "CREATE OR REPLACE PROCEDURE write_log(p_text VARCHAR2) IS\n"
+        "  f UTL_FILE.FILE_TYPE;\n" in result.sql
+    )
+    assert "  UTL_FILE.FCLOSE(f);\nEND;\n/\n" in result.sql
+    kept, needs = _reasons(result, "WRITE_LOG")
+    assert "UTL_FILE.FOPEN" in kept and "which the server has" in kept
+    assert "DIRECTORY" in needs
+    # A member the server lacks stays with the reader, by its name.
+    assert "show_rows" not in result.sql.lower()
+    assert _reasons(result, "SHOW_ROWS") == [
+        "calls DBMS_SQL.RETURN_RESULT, which the server does not run (line 3)"
+    ]
+
+
+def test_paritas_keeps_a_commit_beside_an_exception_handler(units_db: Path) -> None:
+    result = convert_schema(units_db, Target.PARITAS)
+    assert "CREATE OR REPLACE PROCEDURE try_save(p_id NUMBER) IS\n" in result.sql
+    assert any("exception handler" in r for r in _reasons(result, "TRY_SAVE"))
+    # Without a handler the PL/pgSQL form does the same work.
+    save_one = result.sql[result.sql.index("save_one") :]
+    assert "plpgsql" in save_one.split("COMMIT")[0]
+
+
+def test_paritas_keeps_a_function_that_can_miss_its_row(units_db: Path) -> None:
+    # From SQL the unhandled NO_DATA_FOUND of a function is NULL.
+    result = convert_schema(units_db, Target.PARITAS)
+    assert "CREATE OR REPLACE FUNCTION name_of(p_id NUMBER) RETURN VARCHAR2 IS\n" in (
+        result.sql
+    )
+    assert any("NO_DATA_FOUND" in r for r in _reasons(result, "NAME_OF"))
+    assert "FUNCTION add_one(p NUMBER) RETURN" not in result.sql
+
+
+def test_postgres_units_do_not_change(units_db: Path) -> None:
+    result = convert_schema(units_db)
+    assert "INTO STRICT" in result.sql
+    assert "\n/\n" not in result.sql
+    assert any("by hand" in r for r in _reasons(result, "WRITE_LOG"))

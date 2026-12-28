@@ -7,6 +7,7 @@ dependencies all prove out. Every refusal names the construct and the
 line, so the residue report reads as a work list, not an apology.
 """
 
+import re
 import sqlite3
 
 from pgrecon.convert.identifiers import _for_paritas
@@ -112,6 +113,51 @@ _CALL_REASONS = {
 
 _DBMS_OUTPUT_SAFE = {"PUT_LINE", "ENABLE", "DISABLE"}
 
+# Oracle's supplied packages that a Paritas server has, each with the
+# members it lacks or refuses. A member of each package, and every
+# member listed here, was called on a development build of Paritas,
+# December 2026.
+_PARITAS_PACKAGES: dict[str, frozenset[str]] = {
+    "DBMS_CRYPTO": frozenset(),
+    "DBMS_SQL": frozenset({"RETURN_RESULT", "GET_NEXT_RESULT"}),
+    "DBMS_TRANSACTION": frozenset(
+        {"SAVEPOINT", "ROLLBACK_SAVEPOINT", "PURGE_MIXED", "PURGE_LOST_DB_ENTRY"}
+    ),
+    "UTL_COMPRESS": frozenset(),
+    "UTL_ENCODE": frozenset(),
+    "UTL_FILE": frozenset(),
+    "UTL_MATCH": frozenset(),
+    "UTL_URL": frozenset(),
+}
+
+# What a unit needs beside its own statement, by the package it calls.
+_PACKAGE_NEEDS = {
+    "UTL_FILE": (
+        "UTL_FILE opens files through DIRECTORY objects, which this dump"
+        " does not hold; create and grant them by hand"
+    ),
+    "DBMS_CRYPTO": (
+        "only the server's administrator may use DBMS_CRYPTO until it is"
+        " granted to others"
+    ),
+}
+_HANDLER = re.compile(r"\bEXCEPTION\s+WHEN\b", re.IGNORECASE)
+_NO_ROW = re.compile(r"\bINTO\s+STRICT\b|\bRAISE\s+NO_DATA_FOUND\b", re.IGNORECASE)
+
+# The dictionary stores a unit from its kind onwards: PACKAGE BODY
+# name ..., TYPE name ..., TRIGGER name ...
+_HEADER = re.compile(
+    r"(PACKAGE\s+BODY|PACKAGE|TYPE\s+BODY|TYPE|TRIGGER|FUNCTION|PROCEDURE)\s+",
+    re.IGNORECASE,
+)
+_BODY_START = re.compile(r"\b(?:DECLARE|BEGIN)\b", re.IGNORECASE)
+
+
+_TRANSACTION_CONTROL = (
+    "transaction control requires a top-level CALL on PostgreSQL;"
+    " invocations inside an open transaction will fail"
+)
+
 
 def _unit_text(conn: sqlite3.Connection, owner: str, name: str, otype: str) -> str:
     lines = []
@@ -125,6 +171,67 @@ def _unit_text(conn: sqlite3.Connection, owner: str, name: str, otype: str) -> s
             line += "\n"
         lines.append(line)
     return "".join(lines)
+
+
+def _owner_prefix(owner: str) -> str:
+    # A quoted owner must match as written; a bare one in any case.
+    bare = "".join(
+        f"[{c.lower()}{c.upper()}]" if c.isalpha() else re.escape(c) for c in owner
+    )
+    return rf'(?:"{re.escape(owner)}"|{bare})\s*\.\s*'
+
+
+def _without_owner(text: str, owner: str, otype: str) -> str:
+    """The unit with its own owner taken out of the header.
+
+    The script creates everything in one schema, the one it is applied
+    in, so OWNER.NAME in a header would point at a schema that may not
+    exist. Names inside the body are left alone.
+    """
+    head = _HEADER.match(text)
+    if head is None:
+        return text
+    prefix = _owner_prefix(owner)
+    named = re.match(prefix, text[head.end() :])
+    if named is not None:
+        text = text[: head.end()] + text[head.end() + named.end() :]
+    if otype == "TRIGGER":
+        body = _BODY_START.search(text)
+        end = body.start() if body is not None else len(text)
+        header = re.sub(
+            rf"(\bON\s+){prefix}", r"\1", text[:end], count=1, flags=re.IGNORECASE
+        )
+        text = header + text[end:]
+    return text
+
+
+def kept_statement(
+    conn: sqlite3.Connection, owner: str, name: str, otype: str
+) -> tuple[str | None, str]:
+    """The Oracle statement for one stored unit, or why there is none."""
+    unit = conn.execute(
+        "SELECT parse_mode FROM plsql_units WHERE owner = ? AND name = ? AND type = ?",
+        (owner, name, otype),
+    ).fetchone()
+    text = _unit_text(conn, owner, name, otype).strip()
+    if unit is None or not text:
+        return None, "no source was extracted, so there is nothing to keep"
+    if unit["parse_mode"] == "wrapped":
+        return None, "its source is wrapped; the server needs the readable source"
+    if unit["parse_mode"] == "generated":
+        return None, "it is Oracle's own generated code, not code to keep"
+    evolved = conn.execute(
+        "SELECT 1 FROM plsql_features WHERE owner = ? AND name = ? AND type = ?"
+        " AND feature = 'type_evolution'",
+        (owner, name, otype),
+    ).fetchone()
+    if evolved is not None:
+        return None, (
+            "it was changed by ALTER TYPE after it was created, so its"
+            " source holds more than one statement; write the present"
+            " definition by hand"
+        )
+    return "CREATE OR REPLACE " + _without_owner(text, owner, otype) + "\n/", ""
 
 
 def _feature_gate(
@@ -154,11 +261,7 @@ def _feature_gate(
                     f" move {feature.upper()} to the caller (line {r['line']})"
                 )
             else:
-                notes.append(
-                    "transaction control requires a top-level CALL on"
-                    " PostgreSQL; invocations inside an open transaction"
-                    " will fail"
-                )
+                notes.append(_TRANSACTION_CONTROL)
     return reasons, notes
 
 
@@ -171,6 +274,29 @@ def _package_reason(package: str) -> str:
     return f"calls into package {package}; flatten the package first"
 
 
+def _supplied_package(parts: list[str]) -> str | None:
+    """The supplied package of a dotted call that Paritas has, or None."""
+    names = parts[1:] if parts[0] == "SYS" else parts
+    return names[0] if len(names) > 1 and names[0] in _PARITAS_PACKAGES else None
+
+
+def _supplied_member(parts: list[str]) -> bool:
+    package = _supplied_package(parts)
+    return package is not None and parts[-1] not in _PARITAS_PACKAGES[package]
+
+
+def _server_has(
+    callee: str, line: int, supplied: set[str] | None, reasons: list[str]
+) -> None:
+    if supplied is None:
+        reasons.append(
+            f"calls {callee}, which the server has; a unit that calls it is"
+            f" not converted yet (line {line})"
+        )
+    else:
+        supplied.add(callee)
+
+
 def _call_gate(
     conn: sqlite3.Connection,
     owner: str,
@@ -179,8 +305,14 @@ def _call_gate(
     owners: set[str],
     callables: set[str],
     packages: set[str],
+    supplied: set[str] | None = None,
 ) -> tuple[list[str], set[str]]:
-    """Refusal reasons from recorded call sites, plus local call edges."""
+    """Refusal reasons from recorded call sites, plus local call edges.
+
+    For a Paritas target a call the server answers itself is no reason
+    when the caller collects those names in supplied: it can keep the
+    unit in Oracle's words.
+    """
     reasons: list[str] = []
     edges: set[str] = set()
     seen: set[str] = set()
@@ -205,6 +337,8 @@ def _call_gate(
                 continue
             if head in packages:
                 reasons.append(f"{_package_reason(head)} (line {r['line']})")
+            elif _for_paritas() and head == "ORA_HASH":
+                _server_has(head, r["line"], supplied, reasons)
             elif head in _CALL_REASONS:
                 reasons.append(f"{_CALL_REASONS[head]} (line {r['line']})")
             else:
@@ -216,6 +350,12 @@ def _call_gate(
             continue
         elif head in packages:
             reasons.append(f"{_package_reason(head)} (line {r['line']})")
+        elif _for_paritas() and _supplied_member(parts):
+            _server_has(callee, r["line"], supplied, reasons)
+        elif _for_paritas() and _supplied_package(parts):
+            reasons.append(
+                f"calls {callee}, which the server does not run (line {r['line']})"
+            )
         else:
             reasons.append(
                 f"calls {callee}; map it to a PostgreSQL equivalent"
@@ -274,6 +414,35 @@ def _dependency_gate(
         elif ref_type in ("FUNCTION", "PROCEDURE"):
             edges.add(ref_name)
     return reasons, edges
+
+
+def _kept_notes(supplied: list[str]) -> list[str]:
+    """What to know of a unit kept because of the server's own packages."""
+    notes = [
+        f"kept as Oracle wrote it: it calls {', '.join(supplied)}, which the server has"
+    ]
+    for package, need in _PACKAGE_NEEDS.items():
+        if any(package in callee.split(".") for callee in supplied):
+            notes.append(need)
+    return notes
+
+
+def _oracle_only(otype: str, text: str, sql: str, notes: list[str]) -> str | None:
+    """Why the PL/pgSQL form of a unit would act otherwise than Oracle's
+    on a Paritas server that runs the original, or None."""
+    if not _for_paritas():
+        return None
+    if _TRANSACTION_CONTROL in notes and _HANDLER.search(text):
+        return (
+            "it ends a transaction in a unit with an exception handler, which"
+            " a PL/pgSQL block refuses"
+        )
+    if otype == "FUNCTION" and _NO_ROW.search(sql):
+        return (
+            "NO_DATA_FOUND that leaves a function called from SQL gives NULL,"
+            " which a PL/pgSQL function would raise as an error"
+        )
+    return None
 
 
 def _join(reasons: list[str]) -> str:
@@ -401,8 +570,9 @@ def _emit_code(
             )
             continue
         reasons, notes = _feature_gate(conn, owner, name, otype)
+        supplied: set[str] | None = set() if _for_paritas() else None
         call_reasons, call_edges = _call_gate(
-            conn, owner, name, otype, owners, callables, packages
+            conn, owner, name, otype, owners, callables, packages, supplied
         )
         dep_reasons, dep_edges = _dependency_gate(
             conn,
@@ -416,13 +586,28 @@ def _emit_code(
             synonyms,
         )
         reasons += call_reasons + dep_reasons
-        if not reasons:
+        if not reasons and supplied:
+            sql, reason = kept_statement(conn, owner, name, otype)
+            if sql is None:
+                residue.append(Residue(owner, name, kind, reason))
+                continue
+            notes += _kept_notes(sorted(supplied))
+        elif not reasons:
             text = _unit_text(conn, owner, name, otype)
             relations = tables | created_views | synonyms
             result = rewrite_unit(text, otype, sequences, relations, procedures)
             reasons += list(result.reasons)
             notes += list(result.notes)
             sql = result.sql
+            why = _oracle_only(otype, text, sql or "", notes)
+            if why is not None:
+                kept, _ = kept_statement(conn, owner, name, otype)
+                if kept is not None:
+                    sql = kept
+                    notes = [
+                        *(n for n in notes if n == _TRANSACTION_CONTROL),
+                        f"kept as Oracle wrote it: {why}",
+                    ]
         else:
             sql = None
         if reasons or sql is None:

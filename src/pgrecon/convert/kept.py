@@ -1,4 +1,4 @@
-"""Stored units a Paritas server runs as Oracle wrote them.
+"""Packages and types a Paritas server runs as Oracle wrote them.
 
 Packages and object types have no PostgreSQL form, so the PostgreSQL
 target leaves them in the residue. A Paritas server takes the Oracle
@@ -7,18 +7,10 @@ REPLACE and closed by a line that holds only a slash. Nothing inside
 the unit is rewritten; the server is the judge of it.
 """
 
-import re
 import sqlite3
 
-from pgrecon.convert.code import _unit_text
+from pgrecon.convert.code import kept_statement
 from pgrecon.convert.residue import Residue
-
-# The dictionary stores a unit from its kind onwards: PACKAGE BODY
-# name ..., TYPE name ..., TRIGGER name ...
-_HEADER = re.compile(
-    r"(PACKAGE\s+BODY|PACKAGE|TYPE\s+BODY|TYPE|TRIGGER)\s+", re.IGNORECASE
-)
-_BODY_START = re.compile(r"\b(?:DECLARE|BEGIN)\b", re.IGNORECASE)
 
 _RESIDUE_KIND = {
     "PACKAGE": "package",
@@ -27,67 +19,6 @@ _RESIDUE_KIND = {
     "TYPE BODY": "type",
     "TRIGGER": "trigger",
 }
-
-
-def _owner_prefix(owner: str) -> str:
-    # A quoted owner must match as written; a bare one in any case.
-    bare = "".join(
-        f"[{c.lower()}{c.upper()}]" if c.isalpha() else re.escape(c) for c in owner
-    )
-    return rf'(?:"{re.escape(owner)}"|{bare})\s*\.\s*'
-
-
-def _without_owner(text: str, owner: str, otype: str) -> str:
-    """The unit with its own owner taken out of the header.
-
-    The script creates everything in one schema, the one it is applied
-    in, so OWNER.NAME in a header would point at a schema that may not
-    exist. Names inside the body are left alone.
-    """
-    head = _HEADER.match(text)
-    if head is None:
-        return text
-    prefix = _owner_prefix(owner)
-    named = re.match(prefix, text[head.end() :])
-    if named is not None:
-        text = text[: head.end()] + text[head.end() + named.end() :]
-    if otype == "TRIGGER":
-        body = _BODY_START.search(text)
-        end = body.start() if body is not None else len(text)
-        header = re.sub(
-            rf"(\bON\s+){prefix}", r"\1", text[:end], count=1, flags=re.IGNORECASE
-        )
-        text = header + text[end:]
-    return text
-
-
-def kept_statement(
-    conn: sqlite3.Connection, owner: str, name: str, otype: str
-) -> tuple[str | None, str]:
-    """The Oracle statement for one stored unit, or why there is none."""
-    unit = conn.execute(
-        "SELECT parse_mode FROM plsql_units WHERE owner = ? AND name = ? AND type = ?",
-        (owner, name, otype),
-    ).fetchone()
-    text = _unit_text(conn, owner, name, otype).strip()
-    if unit is None or not text:
-        return None, "no source was extracted, so there is nothing to keep"
-    if unit["parse_mode"] == "wrapped":
-        return None, "its source is wrapped; the server needs the readable source"
-    if unit["parse_mode"] == "generated":
-        return None, "it is Oracle's own generated code, not code to keep"
-    evolved = conn.execute(
-        "SELECT 1 FROM plsql_features WHERE owner = ? AND name = ? AND type = ?"
-        " AND feature = 'type_evolution'",
-        (owner, name, otype),
-    ).fetchone()
-    if evolved is not None:
-        return None, (
-            "it was changed by ALTER TYPE after it was created, so its"
-            " source holds more than one statement; write the present"
-            " definition by hand"
-        )
-    return "CREATE OR REPLACE " + _without_owner(text, owner, otype) + "\n/", ""
 
 
 def _ordered(conn: sqlite3.Connection, otype: str) -> list[tuple[str, str]]:

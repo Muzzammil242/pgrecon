@@ -17,6 +17,7 @@ from pgrecon.convert.code import (
     _dependency_gate,
     _feature_gate,
     _unit_text,
+    kept_statement,
 )
 from pgrecon.convert.identifiers import (
     _fold_condition,
@@ -24,7 +25,6 @@ from pgrecon.convert.identifiers import (
     fold_case,
     ident,
 )
-from pgrecon.convert.kept import kept_statement
 from pgrecon.convert.namespace import ROUTINES, NameRegistry
 from pgrecon.convert.plsql_rewrite import (
     _apply,
