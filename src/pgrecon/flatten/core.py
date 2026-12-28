@@ -10,7 +10,9 @@ forget. A member that cannot be proven flattens to residue, never to
 wrong SQL.
 """
 
+import re
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,14 +22,23 @@ from pgrecon.convert.code import (
     _REFUSE_FEATURES,
     _SAFE_CALLS,
 )
+from pgrecon.convert.identifiers import ident
 from pgrecon.convert.plsql_rewrite import rewrite_unit
 from pgrecon.convert.residue import Residue
+from pgrecon.convert.typemap import map_type
 from pgrecon.flatten.rewrite import (
+    INIT,
+    INITIALIZED,
     Member,
     PackageParts,
     dissect,
+    getter,
     member_shadowed,
     rewrite_span,
+    setter,
+    setting,
+    stored,
+    type_key,
 )
 
 
@@ -155,29 +166,83 @@ def _gate(
     return reasons, notes
 
 
+def _generated(parts: PackageParts, needs_init: bool) -> dict[str, str]:
+    """The names flatten adds to the schema, and what each is."""
+    names: dict[str, str] = {}
+    for var in parts.state.values():
+        if var.pg_type is not None:
+            names[stored(getter(var.name))] = f"getter of package variable {var.name}"
+            names[stored(setter(var.name))] = f"setter of package variable {var.name}"
+    if needs_init:
+        names[INIT] = "initialization procedure"
+    return names
+
+
+def _column_key(conn: sqlite3.Connection, anchor: str) -> str | None:
+    """The type of T.C%TYPE as type_key() has it, or None if not known."""
+    path = anchor.removesuffix("%TYPE").replace('"', "").split(".")
+    if len(path) < 2:
+        return None
+    rows = conn.execute(
+        "SELECT data_type, data_length, data_precision, data_scale, char_length"
+        " FROM columns WHERE upper(table_name) = ? AND upper(column_name) = ?",
+        (path[-2], path[-1]),
+    )
+    keys = {type_key(map_type(*tuple(r)).pg_type) for r in rows}
+    return keys.pop() if len(keys) == 1 else None
+
+
+def _identity(conn: sqlite3.Connection, member: Member) -> tuple[str | None, ...]:
+    """The signature with column types looked up; None is not known."""
+    return tuple(
+        _column_key(conn, t) if t is not None and t.endswith("%TYPE") else t
+        for t in member.signature
+    )
+
+
+def _overload_clash(
+    signature: tuple[str | None, ...],
+    earlier: list[tuple[str, tuple[str | None, ...]]],
+) -> str | None:
+    """Why PostgreSQL would take a member for an earlier one, if so."""
+    for name, other in earlier:
+        if len(other) != len(signature):
+            continue
+        pairs = list(zip(signature, other, strict=True))
+        if all(a == b for a, b in pairs):
+            return f"overload collapses to the same PostgreSQL signature as {name}"
+        if all(a is None or b is None or a == b for a, b in pairs):
+            return (
+                "a parameter type is not known, and the overload may collapse"
+                f" to the same PostgreSQL signature as {name}"
+            )
+    return None
+
+
 def _state_functions(parts: PackageParts) -> list[str]:
-    pkg = parts.name.lower()
+    pkg = parts.schema
+    flag = setting(parts.name, INITIALIZED)
     out: list[str] = []
     for var in parts.state.values():
         if var.pg_type is None:
             continue
-        v = var.name.lower()
-        guc = f"{pkg}.{v}"
+        guc = setting(parts.name, var.name)
+        get, put = ident(getter(var.name)), ident(setter(var.name))
         out.append(
-            f"CREATE OR REPLACE FUNCTION {pkg}.get_{v}() RETURNS {var.pg_type}\n"
+            f"CREATE OR REPLACE FUNCTION {pkg}.{get}() RETURNS {var.pg_type}\n"
             f"LANGUAGE plpgsql AS $$\n"
             f"BEGIN\n"
-            f"  IF current_setting('{pkg}.initialized', true) IS NULL THEN\n"
+            f"  IF current_setting('{flag}', true) IS NULL THEN\n"
             f"    CALL {pkg}.init();\n"
             f"  END IF;\n"
             f"  RETURN NULLIF(current_setting('{guc}', true), '');\n"
             f"END $$;\n"
         )
         out.append(
-            f"CREATE OR REPLACE PROCEDURE {pkg}.set_{v}(p_value {var.pg_type})\n"
+            f"CREATE OR REPLACE PROCEDURE {pkg}.{put}(p_value {var.pg_type})\n"
             f"LANGUAGE plpgsql AS $$\n"
             f"BEGIN\n"
-            f"  IF current_setting('{pkg}.initialized', true) IS NULL THEN\n"
+            f"  IF current_setting('{flag}', true) IS NULL THEN\n"
             f"    CALL {pkg}.init();\n"
             f"  END IF;\n"
             f"  PERFORM set_config('{guc}', COALESCE(p_value::text, ''), false);\n"
@@ -196,13 +261,13 @@ def _synthesize_init(parts: PackageParts) -> str:
     fresh session the locals are the state at that moment, so the
     semantics are exact.
     """
-    pkg = parts.name.lower()
+    pkg = parts.schema
     lines = [f"PROCEDURE {pkg}.init IS"]
     for var in parts.state.values():
         if var.pg_type is None:
             continue
         default = f" := {var.default}" if var.default is not None else ""
-        lines.append(f"  {var.name.lower()} {var.type_text}{default};")
+        lines.append(f"  {ident(var.name)} {var.type_text}{default};")
     lines.append("BEGIN")
     if parts.init_span is not None:
         start, stop = parts.init_span
@@ -212,8 +277,7 @@ def _synthesize_init(parts: PackageParts) -> str:
     for var in parts.state.values():
         if var.pg_type is None:
             continue
-        v = var.name.lower()
-        lines.append(f"  {pkg}.set_{v}({v});")
+        lines.append(f"  {pkg}.{ident(setter(var.name))}({ident(var.name)});")
     lines.append("END init;")
     return "\n".join(lines)
 
@@ -223,10 +287,25 @@ def _flatten_init(
     sequences: set[str],
     relations: set[str],
     procedures: frozenset[str],
+    refused: set[str],
 ) -> tuple[str | None, list[str]]:
     """The generated init procedure, or the reasons it refused."""
     from pgrecon.plsql import parse_source
 
+    # A member that has a generated name is refused, and the init built
+    # here calls the generated routine; only the package's own text can
+    # mean the member.
+    generated = _generated(parts, needs_init=True)
+    own = [v.default or "" for v in parts.state.values()]
+    if parts.init_span is not None:
+        start, stop = parts.init_span
+        own.append(parts.text[start : stop + 1])
+    meant = {
+        name
+        for name in refused
+        if stored(name) in generated
+        and re.search(rf"\b{re.escape(name)}\b", "\n".join(own), re.IGNORECASE)
+    }
     synthesized = _synthesize_init(parts)
     parse = parse_source(synthesized)
     if parse.tree is None or parse.errors:
@@ -236,26 +315,31 @@ def _flatten_init(
         parts.name,
         synth_full,
         parts.state,
-        parts.members,
+        [m for m in parts.members if stored(m.name) not in generated],
         None,
         parts.unflattenable,
     )
     # State names are shadowed by the synthesized locals, so only
     # member calls get qualified here; the block itself runs verbatim.
-    text, _, span_reasons = rewrite_span(
+    text, called, span_reasons = rewrite_span(
         synth_parts,
         parse.tree,
         parse.tokens,
         (len("CREATE OR REPLACE "), len(synth_full) - 1),
         set(parts.state),
+        init=True,
     )
+    span_reasons += [
+        f"calls {name}, which was not flattened"
+        for name in sorted(called & refused | meant)
+    ]
     if span_reasons:
         return None, [f"initialization: {r}" for r in span_reasons]
     result = rewrite_unit(text, "PROCEDURE", sequences, relations, procedures)
     if result.sql is None:
         return None, list(result.reasons)
-    pkg = parts.name.lower()
-    flag = f"BEGIN\n  PERFORM set_config('{pkg}.initialized', 'true', false);"
+    name = setting(parts.name, INITIALIZED)
+    flag = f"BEGIN\n  PERFORM set_config('{name}', 'true', false);"
     return result.sql.replace("BEGIN", flag, 1), []
 
 
@@ -300,12 +384,36 @@ def _flatten(conn: sqlite3.Connection) -> Flattening:
     package_count = 0
     member_count = 0
     state_count = 0
+    schemas: dict[str, str] = {}
 
     rows = conn.execute(
         "SELECT owner, name FROM objects WHERE type = 'PACKAGE' ORDER BY owner, name"
     ).fetchall()
     for row in rows:
         owner, name = row["owner"], row["name"]
+        if stored(name).startswith("pg_"):
+            residue.append(
+                Residue(
+                    owner,
+                    name,
+                    "package",
+                    "PostgreSQL keeps schema names that begin with pg_ for"
+                    " itself; rename the package",
+                )
+            )
+            continue
+        taken = schemas.get(stored(name))
+        if taken is not None:
+            residue.append(
+                Residue(
+                    owner,
+                    name,
+                    "package",
+                    f"package {taken} already has the schema {stored(name)};"
+                    " rename one of the two packages",
+                )
+            )
+            continue
         emitted = _flatten_package(
             conn,
             owner,
@@ -320,6 +428,7 @@ def _flatten(conn: sqlite3.Connection) -> Flattening:
             out,
         )
         if emitted is not None:
+            schemas[stored(name)] = f"{owner}.{name}"
             package_count += 1
             member_count += emitted[0]
             state_count += emitted[1]
@@ -403,10 +512,35 @@ def _flatten_package(
     )
     other_packages = package_names - {name.upper()}
 
-    accepted: dict[str, tuple[Member, str, set[str]]] = {}
+    state_vars = [v for v in parts.state.values() if v.pg_type is not None]
+    needs_init = bool(state_vars) or parts.init_span is not None
+    generated = _generated(parts, needs_init)
+
+    # Overloads share a name, so what is emitted is kept by member. A
+    # call names no overload: the names in refused decide about callers.
+    accepted: dict[Member, tuple[str, set[str]]] = {}
     refused: set[str] = set()
     notes: list[tuple[str, str]] = []
-    signatures: dict[tuple[str, tuple[str | None, ...]], str] = {}
+    signatures: dict[str, list[tuple[str, tuple[str | None, ...]]]] = {}
+    overloaded = {
+        n for n, times in Counter(m.name for m in parts.members).items() if times > 1
+    }
+
+    def refuse(member: Member, reasons: list[str]) -> None:
+        refused.add(member.name)
+        which = (
+            f"the overload at line {member.line_start}: "
+            if member.name in overloaded
+            else ""
+        )
+        residue.append(
+            Residue(
+                owner,
+                f"{name}.{member.name}",
+                member.kind.lower(),
+                which + "; ".join(reasons),
+            )
+        )
 
     for member in parts.members:
         reasons, member_notes = _gate(
@@ -419,6 +553,11 @@ def _flatten_package(
             other_packages,
             owners,
         )
+        if stored(member.name) in generated:
+            reasons.append(
+                f"has the name of the generated {generated[stored(member.name)]};"
+                " rename one of them"
+            )
         if not reasons:
             shadowed = member_shadowed(parts, member)
             text, called, span_reasons = rewrite_span(
@@ -430,14 +569,14 @@ def _flatten_package(
             )
             reasons += span_reasons
             if not reasons:
-                sig = (member.name, member.signature)
-                if sig in signatures:
-                    reasons.append(
-                        "overload collapses to the same PostgreSQL signature"
-                        f" as {signatures[sig]}"
-                    )
+                identity = _identity(conn, member)
+                earlier = signatures.setdefault(stored(member.name), [])
+                clash = _overload_clash(identity, earlier)
+                if clash is not None:
+                    reasons.append(clash)
                 else:
-                    signatures[sig] = member.name
+                    which = f"{member.name} at line {member.line_start}"
+                    earlier.append((which, identity))
             if not reasons:
                 result = rewrite_unit(
                     text, member.kind, sequences, relations, qualified_procedures
@@ -448,36 +587,20 @@ def _flatten_package(
                 for note in member_notes:
                     notes.append((member.name, note))
                 if result.sql is not None and not reasons:
-                    accepted[member.name] = (member, result.sql, called)
+                    accepted[member] = (result.sql, called)
                     continue
-        refused.add(member.name)
-        residue.append(
-            Residue(
-                owner, f"{name}.{member.name}", member.kind.lower(), "; ".join(reasons)
-            )
-        )
+        refuse(member, reasons)
 
     changed = True
     while changed:
         changed = False
-        for accepted_name in list(accepted):
-            member, _, called = accepted[accepted_name]
-            missing = sorted(called & refused)
+        for member in list(accepted):
+            missing = sorted(accepted[member][1] & refused)
             if missing:
-                accepted.pop(accepted_name)
-                refused.add(accepted_name)
-                residue.append(
-                    Residue(
-                        owner,
-                        f"{name}.{accepted_name}",
-                        member.kind.lower(),
-                        f"calls {missing[0]}, which was not flattened",
-                    )
-                )
+                accepted.pop(member)
+                refuse(member, [f"calls {missing[0]}, which was not flattened"])
                 changed = True
 
-    state_vars = [v for v in parts.state.values() if v.pg_type is not None]
-    needs_init = bool(state_vars) or parts.init_span is not None
     init_sql: str | None = None
     if needs_init:
         init_reasons: list[str] = []
@@ -497,7 +620,7 @@ def _flatten_package(
             )
         if not init_reasons:
             init_sql, more = _flatten_init(
-                parts, sequences, relations, qualified_procedures
+                parts, sequences, relations, qualified_procedures, refused
             )
             init_reasons += more
         for note in init_notes:
@@ -521,7 +644,7 @@ def _flatten_package(
     # Everything is schema-qualified explicitly - the member names by
     # the rewrite pass, state and init by their templates - so no
     # search_path frame is needed and none leaks past this section.
-    pkg = name.lower()
+    pkg = parts.schema
     out.append(f"-- package {pkg}")
     out.append(f"CREATE SCHEMA IF NOT EXISTS {pkg};")
     out.append("")
@@ -531,8 +654,8 @@ def _flatten_package(
         out.append(init_sql)
         out.append("")
     for member in parts.members:
-        if member.name in accepted:
-            out.append(accepted[member.name][1])
+        if member in accepted:
+            out.append(accepted[member][0])
             out.append("")
 
     if state_vars:
@@ -559,7 +682,7 @@ def _flatten_package(
             )
         )
     for member in parts.members:
-        if member.name in accepted and not member.in_spec:
+        if member in accepted and not member.in_spec:
             residue.append(
                 Residue(
                     owner,

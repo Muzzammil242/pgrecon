@@ -252,6 +252,9 @@ variables become typed session settings behind generated getters and
 setters, set up by the package's own initialization block on first
 use. It writes `packages.sql` and `packages_residue.txt`, and a member
 it cannot prove is refused by name along with the members calling it.
+Overloads stay overloads; one that PostgreSQL could not tell from
+another is refused, and so are a second package of the same name and a
+member named like a generated routine (`get_x`, `set_x`, `init`).
 Apply `packages.sql` after the converted schema. One difference stays
 and is noted in the residue: a session setting rolls back with its
 transaction, an Oracle package variable does not.

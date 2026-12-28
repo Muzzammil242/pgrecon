@@ -1,5 +1,6 @@
 """Package flattening: schema-per-package, typed state, honest refusals."""
 
+import re
 import sqlite3
 from pathlib import Path
 
@@ -351,3 +352,222 @@ def test_command_writes_both_files(pkg_db: Path, tmp_path: Path) -> None:
     assert "5 packages, 10 members, 6 state variables" in result.output
     assert "CREATE SCHEMA IF NOT EXISTS pkg_calc;" in out.read_text(encoding="utf-8")
     assert "PKG_XCALL.REACH" in residue.read_text(encoding="utf-8")
+
+
+def _flatten_bodies(tmp_path: Path, *packages: tuple[str, str, str]) -> Flattening:
+    """Flatten (owner, name, what the body holds); the spec stays empty."""
+    db = tmp_path / "made.db"
+    conn = open_db(db)
+    conn.executescript(
+        """
+        INSERT INTO objects VALUES ('AX', 'T_FEES', 'TABLE', 'VALID', NULL, NULL);
+        INSERT INTO tables (owner, table_name) VALUES ('AX', 'T_FEES');
+        INSERT INTO columns (owner, table_name, column_name, position, data_type,
+                             data_length, data_precision, data_scale, nullable)
+          VALUES
+            ('AX', 'T_FEES', 'FEE', 1, 'NUMBER', 22, 12, 2, 'Y');
+        """
+    )
+    for owner, name, content in packages:
+        stored_name = name.strip('"')
+        _add_unit(conn, owner, stored_name, "PACKAGE", f"PACKAGE {name} IS\nEND;")
+        body = f"PACKAGE BODY {name} IS\n{content}\nEND;"
+        _add_unit(conn, owner, stored_name, "PACKAGE BODY", body)
+    _analyze_plsql(conn)
+    conn.commit()
+    conn.close()
+    return flatten_packages(db)
+
+
+F_NUMBER = "FUNCTION f(p NUMBER) RETURN NUMBER IS BEGIN RETURN 1; END;"
+F_VARCHAR = "FUNCTION f(p VARCHAR2) RETURN NUMBER IS BEGIN RETURN 2; END;"
+# Refused: the converter knows no counterpart for the exception.
+F_REFUSED = """FUNCTION f(p DATE) RETURN NUMBER IS
+BEGIN RETURN 3; EXCEPTION WHEN CURSOR_ALREADY_OPEN THEN RETURN 4; END;"""
+CALLER = "PROCEDURE uses_f IS n NUMBER; BEGIN n := f(1); END;"
+
+
+def _refusals(result: Flattening) -> list[tuple[str, str]]:
+    return [(r.object_name, r.reason) for r in result.residue if r.kind != "note"]
+
+
+def test_two_overloads_are_both_written(tmp_path: Path) -> None:
+    result = _flatten_bodies(
+        tmp_path, ("AX", "P", "\n".join([F_NUMBER, F_VARCHAR, CALLER]))
+    )
+    assert result.sql.count("FUNCTION p.f(p numeric)") == 1
+    assert result.sql.count("FUNCTION p.f(p varchar)") == 1
+    assert result.sql.index("RETURN 1;") < result.sql.index("RETURN 2;")
+    assert result.sql.count("RETURN 2;") == 1
+    assert "n := p.f(1);" in result.sql
+    assert result.members == 3
+    assert _refusals(result) == []
+
+
+@pytest.mark.parametrize("refused_first", [True, False])
+def test_a_refused_overload_leaves_the_other_and_takes_the_callers(
+    tmp_path: Path, refused_first: bool
+) -> None:
+    pair = [F_REFUSED, F_NUMBER] if refused_first else [F_NUMBER, F_REFUSED]
+    # A caller of the caller falls as well.
+    outer = "PROCEDURE outer_one IS BEGIN uses_f; END;"
+    result = _flatten_bodies(tmp_path, ("AX", "P", "\n".join([outer, *pair, CALLER])))
+    assert result.sql.count("FUNCTION p.f(") == 1
+    assert "FUNCTION p.f(p numeric)" in result.sql
+    assert "RETURN 1;" in result.sql
+    assert "RETURN 3;" not in result.sql
+    assert "uses_f" not in result.sql
+    assert "outer_one" not in result.sql
+    assert result.members == 1
+    refusals = dict(_refusals(result))
+    line = 3 if refused_first else 4
+    assert refusals["P.F"].startswith(f"the overload at line {line}: ")
+    assert "CURSOR_ALREADY_OPEN" in refusals["P.F"]
+    assert refusals["P.USES_F"] == "calls F, which was not flattened"
+    assert refusals["P.OUTER_ONE"] == "calls USES_F, which was not flattened"
+
+
+def test_an_overload_that_calls_a_refused_one_falls_alone(tmp_path: Path) -> None:
+    helper = """PROCEDURE lost IS
+BEGIN NULL; EXCEPTION WHEN CURSOR_ALREADY_OPEN THEN NULL; END;"""
+    g_bad = "PROCEDURE g(p NUMBER) IS BEGIN lost; END;"
+    g_good = "PROCEDURE g(p VARCHAR2) IS BEGIN NULL; END;"
+    result = _flatten_bodies(tmp_path, ("AX", "P", "\n".join([helper, g_bad, g_good])))
+    assert "PROCEDURE p.g(p varchar)" in result.sql
+    assert "p.g(p numeric)" not in result.sql
+    assert result.members == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("p NUMBER", "p NUMERIC"),
+        ("p DATE", "p TIMESTAMP"),
+        ("p NUMBER", "p t_fees.fee%TYPE"),
+        ("p NUMBER", "p NUMBER, q OUT NUMBER"),
+    ],
+)
+def test_overloads_postgresql_cannot_tell_apart(
+    tmp_path: Path, first: str, second: str
+) -> None:
+    result = _flatten_bodies(
+        tmp_path,
+        (
+            "AX",
+            "P",
+            f"PROCEDURE g({first}) IS BEGIN NULL; END;\n"
+            f"PROCEDURE g({second}) IS BEGIN NULL; END;",
+        ),
+    )
+    assert result.members == 1
+    assert result.sql.count("PROCEDURE p.g(") == 1
+    [(name, reason)] = _refusals(result)
+    assert name == "P.G"
+    assert "same PostgreSQL signature as G at line 2" in reason
+
+
+def test_an_overload_of_unknown_type_is_refused(tmp_path: Path) -> None:
+    result = _flatten_bodies(
+        tmp_path,
+        (
+            "AX",
+            "P",
+            "PROCEDURE g(p NUMBER) IS BEGIN NULL; END;\n"
+            "PROCEDURE g(p t_gone.id%TYPE) IS BEGIN NULL; END;",
+        ),
+    )
+    assert result.sql.count("PROCEDURE p.g(") == 1
+    assert len(_refusals(result)) == 1
+
+
+def test_a_second_owner_does_not_overwrite_a_package(tmp_path: Path) -> None:
+    result = _flatten_bodies(tmp_path, ("AX", "P", F_NUMBER), ("BX", "P", F_VARCHAR))
+    assert "RETURN 1;" in result.sql
+    assert "RETURN 2;" not in result.sql
+    assert (result.packages, result.members) == (1, 1)
+    [refused] = [r for r in result.residue if r.kind == "package"]
+    assert (refused.owner, refused.object_name) == ("BX", "P")
+    assert "AX.P already has the schema p" in refused.reason
+
+
+@pytest.mark.parametrize(
+    ("member", "what"),
+    [
+        ("PROCEDURE set_width(p NUMBER) IS BEGIN NULL; END;", "setter"),
+        ("FUNCTION get_width RETURN NUMBER IS BEGIN RETURN 5; END;", "getter"),
+        ("PROCEDURE init IS BEGIN NULL; END;", "initialization procedure"),
+    ],
+)
+def test_a_member_named_like_a_generated_routine_is_refused(
+    tmp_path: Path, member: str, what: str
+) -> None:
+    name = member.split()[1].split("(")[0]
+    call = f"PROCEDURE caller IS BEGIN {name}(1); END;"
+    result = _flatten_bodies(
+        tmp_path, ("AX", "P", f"width NUMBER := 1;\n{member}\n{call}")
+    )
+    assert len(re.findall(rf"CREATE OR REPLACE \w+ p\.{name}\(", result.sql)) == 1
+    assert "p.caller" not in result.sql
+    refusals = dict(_refusals(result))
+    assert f"generated {what}" in refusals[f"P.{name.upper()}"]
+    assert "was not flattened" in refusals["P.CALLER"]
+
+
+@pytest.mark.parametrize("called", ["set_width(2);", "lost;"])
+def test_an_init_block_that_calls_a_refused_member_is_refused(
+    tmp_path: Path, called: str
+) -> None:
+    content = f"""width NUMBER := 1;
+PROCEDURE set_width(p NUMBER) IS BEGIN NULL; END;
+PROCEDURE lost IS
+BEGIN NULL; EXCEPTION WHEN CURSOR_ALREADY_OPEN THEN NULL; END;
+BEGIN {called}"""
+    result = _flatten_bodies(tmp_path, ("AX", "P", content))
+    assert result.sql == ""
+    assert any("initialization: calls" in r for r in _reasons(result, "P"))
+
+
+def test_init_is_an_ordinary_name_without_state(tmp_path: Path) -> None:
+    result = _flatten_bodies(
+        tmp_path, ("AX", "P", "PROCEDURE init IS BEGIN NULL; END;")
+    )
+    assert "PROCEDURE p.init()" in result.sql
+    assert _refusals(result) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "schema", "setting"),
+    [
+        ("ORDER", '"order"', "order"),
+        ("PKG$X", '"pkg$x"', "pkg$24x"),
+        ("PKG#X", '"pkg#x"', "pkg$23x"),
+    ],
+)
+def test_names_that_need_quotes_get_them(
+    tmp_path: Path, name: str, schema: str, setting: str
+) -> None:
+    written = f'"{name}"' if name == "ORDER" else name
+    content = """n#1 NUMBER := 1;
+FUNCTION f$1 RETURN NUMBER IS BEGIN RETURN n#1; END;
+PROCEDURE bump IS BEGIN n#1 := f$1 + 1; END;
+PROCEDURE twice IS BEGIN bump; bump(); END;
+PROCEDURE load_it IS BEGIN SELECT fee INTO n#1 FROM t_fees; END;"""
+    result = _flatten_bodies(tmp_path, ("AX", written, content))
+    assert _refusals(result) == []
+    sql = result.sql
+    assert f"CREATE SCHEMA IF NOT EXISTS {schema};" in sql
+    assert f'FUNCTION {schema}."get_n#1"() RETURNS numeric' in sql
+    assert f"set_config('{setting}.n$231'" in sql
+    assert f'FUNCTION {schema}."f$1"()' in sql
+    assert f'RETURN {schema}."get_n#1"();' in sql
+    assert f'CALL {schema}."set_n#1"({schema}."f$1"() + 1);' in sql
+    assert sql.count(f"CALL {schema}.bump()") == 2
+    assert 'INTO STRICT "n#1_pgr"' in sql
+    assert f'CALL {schema}."set_n#1"("n#1");' in sql
+
+
+def test_a_schema_name_postgresql_keeps_is_refused(tmp_path: Path) -> None:
+    result = _flatten_bodies(tmp_path, ("AX", "PG_UTIL", F_NUMBER))
+    assert "pg_util" not in result.sql
+    assert result.packages == 0
+    assert "begin with pg_" in _reasons(result, "PG_UTIL")[0]

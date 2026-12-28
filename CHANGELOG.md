@@ -12,8 +12,9 @@ Release notes are written by hand, grouped by area. Dates use YYYY-MM-DD.
   the footer is a setting (--prepared-by, --website).
 - New command pgrecon flatten: Oracle packages as PostgreSQL schemas,
   with package state in typed session settings and a named refusal for
-  every member that cannot be proven. convert declines packages as
-  before.
+  every member that cannot be proven. Overloads are kept, and a name
+  that would replace another one in the schema is refused. convert
+  declines packages as before.
 - pgrecon assessment --ai lets a language model write the prose
   sections. It is off by default, sends no object names and no client
   name unless asked to, and supplies no number. --model or the

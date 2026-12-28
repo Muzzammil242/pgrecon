@@ -9,9 +9,10 @@ flows through the mechanical rewriter unchanged.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
+from pgrecon.convert.identifiers import ident, pg_truncate
 from pgrecon.convert.plsql_rewrite import _apply
 from pgrecon.convert.typemap import map_code_type
 from pgrecon.plsql import parse_source
@@ -52,6 +53,41 @@ class PackageParts:
     refusals: list[str] = field(default_factory=list)
     tree: Any = None
     tokens: Any = None
+
+    @property
+    def schema(self) -> str:
+        """The package's schema as a script writes it."""
+        return ident(self.name)
+
+
+def stored(name: str) -> str:
+    """The name PostgreSQL stores: folded, and cut at its length limit."""
+    return pg_truncate(name.lower())
+
+
+def getter(var: str) -> str:
+    return f"get_{var.lower()}"
+
+
+def setter(var: str) -> str:
+    return f"set_{var.lower()}"
+
+
+INIT = "init"
+# The session setting that says a package has been initialized.
+INITIALIZED = "initialized"
+
+
+def setting(package: str, var: str) -> str:
+    """The session setting that holds a package variable.
+
+    PostgreSQL takes only plain words as setting names, so any other
+    character is written as its code.
+    """
+    return ".".join(
+        re.sub(r"[^a-z0-9_]", lambda m: f"${ord(m.group()):x}", name.lower())
+        for name in (package, var)
+    )
 
 
 def _kind(node: Any) -> str:
@@ -142,16 +178,60 @@ def _state_from_declaration(text: str, ctx: Any) -> StateVar | None:
     )
 
 
+def type_key(pg_type: str | None) -> str | None:
+    """What of a type PostgreSQL tells overloads apart by.
+
+    Lengths, precisions, and interval fields are not kept for a
+    parameter: f(timestamp(0)) and f(timestamp) are one function.
+    """
+    if pg_type is None:
+        return None
+    base = " ".join(re.sub(r"\([^)]*\)", "", pg_type).split())
+    return "interval" if base.startswith("interval") else base
+
+
 def _member_signature(text: str, ctx: Any) -> tuple[str | None, ...]:
-    """Mapped parameter types, for PostgreSQL signature collisions."""
+    """The input parameters' types, which PostgreSQL knows a routine by.
+
+    An anchored type stays as written, T.C%TYPE; None is a type with
+    no mapping. OUT parameters are not part of the identity.
+    """
     types: list[str | None] = []
     for parameter in _walk(ctx, {"Parameter"}, {"Seq_of_declare_specs", "Body"}):
-        spec = parameter.type_spec()
-        if spec is None or spec.datatype() is None:
-            types.append(_span_text(text, spec).upper() if spec else None)
+        modes = {
+            c.symbol.type
+            for c in parameter.children or []
+            if getattr(c, "symbol", None) is not None
+        }
+        if L.OUT in modes and L.IN not in modes:
             continue
-        types.append(map_code_type(_span_text(text, spec.datatype())).pg_type)
+        spec = parameter.type_spec()
+        if spec is None:
+            types.append(None)
+        elif spec.datatype() is None:
+            types.append("".join(_span_text(text, spec).upper().split()))
+        else:
+            mapped = map_code_type(_span_text(text, spec.datatype()))
+            types.append(type_key(mapped.pg_type))
     return tuple(types)
+
+
+def _refuse_clashing_state(parts: PackageParts) -> None:
+    """Take the mapping from a variable whose generated names are taken."""
+    owners: dict[str, str] = {}
+    for var in list(parts.state.values()):
+        if var.pg_type is None:
+            continue
+        if var.name.lower() == INITIALIZED:
+            reason = "the generated code marks an initialized package by this name"
+        else:
+            names = {stored(getter(var.name)), stored(setter(var.name))}
+            other = next((owners[n] for n in names if n in owners), None)
+            if other is None:
+                owners.update(dict.fromkeys(names, var.name))
+                continue
+            reason = f"PostgreSQL's 63-byte limit makes its getter that of {other}"
+        parts.state[var.name] = replace(var, pg_type=None, reason=reason)
 
 
 _UNFLATTENABLE_KINDS = {
@@ -167,7 +247,7 @@ def dissect(spec_text: str | None, body_text: str, package: str) -> PackageParts
     """Spec and body into state, members, init block, and refusals."""
     full = "CREATE OR REPLACE " + body_text.rstrip()
     parts = PackageParts(package, full)
-    spec_members: set[str] = set()
+    spec_members: set[tuple[str, tuple[str | None, ...]]] = set()
 
     if spec_text is not None:
         spec_full = "CREATE OR REPLACE " + spec_text.rstrip()
@@ -188,7 +268,8 @@ def dissect(spec_text: str | None, body_text: str, package: str) -> PackageParts
                 elif kind in ("Function_spec", "Procedure_spec"):
                     identifiers = _walk(child, {"Identifier"}, set())
                     if identifiers:
-                        spec_members.add(_norm(identifiers[0].getText()))
+                        name = _norm(identifiers[0].getText())
+                        spec_members.add((name, _member_signature(spec_full, child)))
                 elif kind in _UNFLATTENABLE_KINDS:
                     label = _first_declared_name(child) or kind
                     parts.unflattenable[label] = _UNFLATTENABLE_KINDS[kind]
@@ -217,6 +298,7 @@ def dissect(spec_text: str | None, body_text: str, package: str) -> PackageParts
                 if identifier is None:
                     continue
                 name = _norm(identifier.getText())
+                signature = _member_signature(full, child)
                 parts.members.append(
                     Member(
                         name,
@@ -225,8 +307,8 @@ def dissect(spec_text: str | None, body_text: str, package: str) -> PackageParts
                         child.stop.stop,
                         _line_of(full, child.start.start),
                         _line_of(full, child.stop.stop),
-                        _member_signature(full, child),
-                        name in spec_members,
+                        signature,
+                        (name, signature) in spec_members,
                     )
                 )
             elif kind in ("Function_spec", "Procedure_spec"):
@@ -242,6 +324,7 @@ def dissect(spec_text: str | None, body_text: str, package: str) -> PackageParts
         parts.init_span = (inits[0].start.start, inits[0].stop.stop)
     parts.tree = body
     parts.tokens = parse.tokens
+    _refuse_clashing_state(parts)
     for var in parts.state.values():
         if var.pg_type is None:
             parts.unflattenable[var.name] = (
@@ -279,6 +362,7 @@ def rewrite_span(
     tokens: Any,
     span: tuple[int, int],
     extra_shadowed: set[str],
+    init: bool = False,
 ) -> tuple[str, set[str], list[str]]:
     """One member's (or the init block's) text with state references
     turned into getter/setter calls and member calls schema-qualified.
@@ -286,10 +370,11 @@ def rewrite_span(
     Returns the rewritten text, the member names it calls, and the
     refusal reasons it discovered.
     """
-    pkg = parts.name.lower()
+    pkg = parts.schema
     start, stop = span
     state = parts.state
-    members = {m.name: m for m in parts.members}
+    members = {m.name for m in parts.members}
+    functions = {m.name for m in parts.members if m.kind == "FUNCTION"}
     shadowed = extra_shadowed
     edits: list[tuple[int, int, str]] = []
     calls: set[str] = set()
@@ -356,12 +441,12 @@ def rewrite_span(
                     " this member by hand"
                 )
                 continue
-            scratch = f"{name.lower()}_pgr"
+            scratch = ident(f"{name}_PGR")
             declaration = f"{scratch} {var.type_text};"
             if declaration not in scratch_declares:
                 scratch_declares.append(declaration)
             edits.append((target.start, target.stop, scratch))
-            call = f"{pkg}.set_{name.lower()}({scratch});"
+            call = f"{pkg}.{ident(setter(name))}({scratch});"
             if is_fetch:
                 call = f"IF FOUND THEN {call} END IF;"
             flushes.append(call)
@@ -426,7 +511,8 @@ def rewrite_span(
             continue
         after = next((t for t in stream if t.start > assign.stop), None)
         head_end = after.start - 1 if after is not None else assign.stop
-        edits.append((statement.start.start, head_end, f"{pkg}.set_{name.lower()}("))
+        call = f"{pkg}.{ident(setter(name))}("
+        edits.append((statement.start.start, head_end, call))
         edits.append((semicolon.start, semicolon.stop, ");"))
         assign_spans.append((statement.start.start, head_end, 0))
 
@@ -457,19 +543,24 @@ def rewrite_span(
             )
             continue
         if name in shadowed:
+            if init and name in state and tok.type != L.DELIMITED_ID:
+                # The init block reads the synthesized local, which is
+                # declared in quotes when its name needs them.
+                spelled = ident(name)
+                if spelled != name.lower():
+                    edits.append((tok.start, tok.stop, spelled))
             continue
         if name in state:
             if any(s <= tok.start <= e for s, e, _ in into_spans):
                 # The scratch machinery above already rewrote it.
                 continue
-            edits.append((edit_start, tok.stop, f"{pkg}.get_{name.lower()}()"))
+            edits.append((edit_start, tok.stop, f"{pkg}.{ident(getter(name))}()"))
         elif name in members:
             if prev is not None and prev.type == L.END:
                 # The END label names the member without calling it;
                 # the mechanical rewriter blanks it.
                 continue
-            member = members[name]
-            spelled = f"{pkg}.{name.lower()}"
+            spelled = f"{pkg}.{ident(name)}"
             if prev is not None and prev.type in (L.FUNCTION, L.PROCEDURE):
                 # The declaration site: qualify the name so creation
                 # lands in the package schema; the mechanical rewriter
@@ -479,7 +570,7 @@ def rewrite_span(
             calls.add(name)
             if nxt is not None and nxt.type == L.LEFT_PAREN:
                 edits.append((edit_start, tok.stop, spelled))
-            elif member.kind == "FUNCTION":
+            elif name in functions:
                 edits.append((edit_start, tok.stop, f"{spelled}()"))
             else:
                 edits.append((edit_start, tok.stop, spelled))
