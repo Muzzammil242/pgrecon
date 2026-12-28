@@ -31,6 +31,22 @@ Release notes are written by hand, grouped by area. Dates use YYYY-MM-DD.
 - Their libraries are optional extras - report, pdf, ai, and draft - and
   a command says which one it is missing. The plain install keeps its
   three dependencies.
+- convert has a second kind of target, PRE-RELEASE: --target paritas
+  writes for Paritas, an Oracle-compatible distribution of PostgreSQL
+  18. Its output may change, and it has not been checked against Oracle
+  Database 21c. --server-version takes what select version() returns
+  and refuses the wrong target. PostgreSQL stays the default, and what
+  is written for it does not change.
+- For Paritas, columns keep their Oracle types, NVARCHAR2 and NCHAR
+  included. Packages, object types and autonomous triggers are written
+  as the Oracle source holds them, and so is a routine that calls a
+  supplied package the server has, lets NO_DATA_FOUND out of a
+  function, or ends a transaction beside an exception handler.
+- For Paritas, a table partitioned by interval keeps its INTERVAL
+  clause, so the server makes the next partition itself, and hash
+  partitions keep Oracle's form. The residue names each table where
+  that is not possible. docs/paritas-target.md has the measurements
+  and what is still open.
 
 ## 0.7.4 - 2026-12-14
 
