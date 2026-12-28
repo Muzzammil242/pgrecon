@@ -16,7 +16,11 @@ from pgrecon.convert.identifiers import (
     truncation_clash,
 )
 from pgrecon.convert.namespace import NameRegistry
-from pgrecon.convert.partitions import _emit_partition_children, _partition_meta
+from pgrecon.convert.partitions import (
+    _emit_partition_children,
+    _oracle_clause,
+    _partition_meta,
+)
 from pgrecon.convert.residue import Residue
 from pgrecon.convert.target import Target
 from pgrecon.convert.typemap import Mapped, expression_family, map_type
@@ -166,7 +170,8 @@ def emit_tables(
 
     Tables named in skip_mviews are materialized-view containers whose
     defining query was captured; the mview emitter owns them. For a
-    Paritas target a column keeps its Oracle type; keys, defaults and
+    Paritas target a column keeps its Oracle type, and interval and
+    hash partitions keep Oracle's clause; keys, defaults and other
     partitions are written as for PostgreSQL. kept_types names, in
     upper case, the object and collection types already written out
     for that target; a column of one of them keeps it.
@@ -256,6 +261,7 @@ def emit_tables(
         lines: list[str] = []
         kept_columns: set[str] = set()
         virtual_columns: set[str] = set()
+        written_types: dict[str, str] = {}
         all_virtual = {
             name for name, r in extras.items() if (r["virtual"] or "NO") == "YES"
         }
@@ -464,6 +470,7 @@ def emit_tables(
                 )
             lines.append(f"    {ident(c['column_name'])} {col_type}{suffix}{null}")
             kept_columns.add(cname)
+            written_types[cname] = col_type
         if not lines:
             residue.append(
                 Residue(owner, table, "table", "every column was unconvertible")
@@ -550,11 +557,21 @@ def emit_tables(
             residue.append(Residue(owner, table, "materialized view", reason))
         out.append(f"CREATE TABLE {ident(table)} (")
         out.append(",\n".join(lines))
-        out.append(f"){meta.clause if meta else ''};")
+        oracle_form = (
+            _oracle_clause(conn, owner, table, meta, written_types, residue)
+            if paritas and meta is not None
+            else None
+        )
+        if oracle_form is not None:
+            out.append(f"){oracle_form[0]};")
+        else:
+            out.append(f"){meta.clause if meta else ''};")
         out.append("")
         table_count += 1
         emitted[(owner, table)] = kept_columns
-        if meta is not None:
+        if oracle_form is not None:
+            partition_count += oracle_form[1]
+        elif meta is not None:
             partition_count += _emit_partition_children(
                 conn, owner, table, meta, out, residue, names, paritas
             )

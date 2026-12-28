@@ -1,3 +1,4 @@
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -985,3 +986,162 @@ def test_a_text_that_fails_with_the_mark_is_parsed_as_it_was() -> None:
         trees = parse_oracle("SELECT NUMBER '7.5' FROM dual")
         assert trees and trees[0] is not None
         assert "PGRECON" not in trees[0].sql(dialect="oracle")
+
+
+def _partitioned_db(
+    tmp_path: Path,
+    ptype: str,
+    interval: str | None = None,
+    *,
+    key: str = "K",
+    subtype: str = "NONE",
+    parts: tuple[tuple[str, str | None], ...] = (("P1", "10"), ("DATA", "20")),
+    subs: tuple[tuple[str, str, str | None], ...] = (),
+) -> Path:
+    """One table EV, partitioned by one column."""
+    db = tmp_path / "inv.db"
+    conn = open_db(db)
+    conn.executescript(
+        """
+        INSERT INTO tables (owner, table_name, temporary) VALUES ('HR', 'EV', 'N');
+        INSERT INTO columns
+          (owner, table_name, column_name, position, data_type,
+           data_length, data_precision, data_scale, nullable, char_length) VALUES
+          ('HR', 'EV', 'ID', 1, 'NUMBER', 22, 10, 0, 'N', 0),
+          ('HR', 'EV', 'K',  2, 'NUMBER', 22, 10, 0, 'N', 0),
+          ('HR', 'EV', 'N',  3, 'NVARCHAR2', 20, NULL, NULL, 'Y', 10);
+        INSERT INTO column_defaults
+          (owner, table_name, column_name, default_text, virtual, truncated)
+          VALUES ('HR', 'EV', 'ID', '"HR"."ISEQ$$_1".nextval', 'NO', 0);
+        """
+    )
+    conn.execute(
+        "INSERT INTO part_tables (owner, table_name, partitioning_type,"
+        " subpartitioning_type, partition_count, interval)"
+        " VALUES ('HR', 'EV', ?, ?, ?, ?)",
+        (ptype, subtype, len(parts), interval),
+    )
+    for fact_table, column in (("part_key_columns", key), ("part_subkey_columns", "K")):
+        conn.execute(
+            f"INSERT INTO {fact_table} (owner, table_name, column_name, position)"
+            " VALUES ('HR', 'EV', ?, 1)",
+            (column,),
+        )
+    for i, (name, bound) in enumerate(parts, start=1):
+        conn.execute(
+            "INSERT INTO part_partitions (owner, table_name, partition_name,"
+            " position, high_value, truncated) VALUES ('HR', 'EV', ?, ?, ?, 0)",
+            (name, i, bound),
+        )
+    for i, (part, name, bound) in enumerate(subs, start=1):
+        conn.execute(
+            "INSERT INTO part_subpartitions (owner, table_name, partition_name,"
+            " subpartition_name, position, high_value, truncated)"
+            " VALUES ('HR', 'EV', ?, ?, ?, ?, 0)",
+            (part, name, i, bound),
+        )
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_paritas_keeps_the_interval_clause(tmp_path: Path) -> None:
+    # The server makes the next partition itself, so the table is
+    # written with Oracle's partition list and its INTERVAL.
+    db = _partitioned_db(tmp_path, "RANGE", "10")
+    result = convert_schema(db, Target.PARITAS)
+    assert (
+        ") PARTITION BY RANGE (k) INTERVAL (10) (\n"
+        '    PARTITION "P1" VALUES LESS THAN (10),\n'
+        '    PARTITION "DATA" VALUES LESS THAN (20)\n'
+        ");\n" in result.sql
+    )
+    assert "PARTITION OF" not in result.sql
+    assert result.partitions == 2
+    assert not [r for r in result.residue if "pg_partman" in r.reason]
+    plain = convert_schema(db)
+    assert "CREATE TABLE ev_p1 PARTITION OF ev FOR VALUES" in plain.sql
+    assert "INTERVAL" not in plain.sql
+    assert [r for r in plain.residue if "pg_partman" in r.reason]
+
+
+def test_paritas_keeps_the_dictionary_bound_of_an_interval_table(
+    sales_db: Path,
+) -> None:
+    conn = sqlite3.connect(sales_db)
+    conn.execute("UPDATE part_tables SET interval = 'NUMTOYMINTERVAL(1, ''MONTH'')'")
+    conn.execute("DELETE FROM part_partitions WHERE partition_name = 'P_REST'")
+    conn.commit()
+    conn.close()
+    sql = convert_schema(sales_db, Target.PARITAS).sql
+    assert (
+        ") PARTITION BY RANGE (sale_date)"
+        " INTERVAL (NUMTOYMINTERVAL(1, 'MONTH')) (\n"
+        "    PARTITION \"P_2024\" VALUES LESS THAN (TO_DATE(' 2025-01-01 00:00:00',"
+        " 'SYYYY-MM-DD HH24:MI:SS', 'NLS_CALENDAR=GREGORIAN'))\n);" in sql
+    )
+
+
+def test_paritas_interval_table_with_subpartitions(tmp_path: Path) -> None:
+    db = _partitioned_db(
+        tmp_path,
+        "RANGE",
+        "10",
+        subtype="LIST",
+        parts=(("P1", "10"),),
+        subs=(("P1", "S1", "1, 2"), ("P1", "S2", "DEFAULT")),
+    )
+    result = convert_schema(db, Target.PARITAS)
+    assert (
+        ") PARTITION BY RANGE (k) INTERVAL (10) SUBPARTITION BY LIST (k) (\n"
+        '    PARTITION "P1" VALUES LESS THAN (10) (\n'
+        '        SUBPARTITION "S1" VALUES (1, 2),\n'
+        '        SUBPARTITION "S2" VALUES (DEFAULT)\n'
+        "    )\n);" in result.sql
+    )
+    assert result.partitions == 3
+    # The dump does not hold the subpartition template.
+    assert any("one subpartition" in r for r in _reasons(result, "EV"))
+
+
+def test_paritas_writes_hash_partitions_in_oracles_words(tmp_path: Path) -> None:
+    # Oracle's placement of rows comes with Oracle's words only.
+    db = _partitioned_db(tmp_path, "HASH", parts=(("H1", None), ("H2", None)))
+    sql = convert_schema(db, Target.PARITAS).sql
+    assert (
+        ') PARTITION BY HASH (k) (\n    PARTITION "H1",\n    PARTITION "H2"\n);' in sql
+    )
+    assert "MODULUS 2, REMAINDER 1" in convert_schema(db).sql
+
+
+@pytest.mark.parametrize(
+    ("ptype", "interval", "key", "subtype", "reason"),
+    [
+        ("HASH", None, "ID", "NONE", "written as bigint"),
+        ("HASH", None, "N", "NONE", "national character type"),
+        ("HASH", None, "K", "LIST", "no subpartitions below hash"),
+        ("RANGE", "10", "ID", "NONE", "the INTERVAL is lost"),
+    ],
+)
+def test_paritas_falls_back_to_the_postgres_partition_form(
+    tmp_path: Path,
+    ptype: str,
+    interval: str | None,
+    key: str,
+    subtype: str,
+    reason: str,
+) -> None:
+    db = _partitioned_db(
+        tmp_path,
+        ptype,
+        interval,
+        key=key,
+        subtype=subtype,
+        parts=(("P1", "10"),),
+        subs=(("P1", "S1", "1"),) if subtype != "NONE" else (),
+    )
+    result = convert_schema(db, Target.PARITAS)
+    assert "CREATE TABLE ev_p1 PARTITION OF ev FOR VALUES" in result.sql
+    reasons = _reasons(result, "EV")
+    assert len(reasons) == 1
+    assert "PostgreSQL's words" in reasons[0] and reason in reasons[0]

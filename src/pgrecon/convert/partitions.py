@@ -4,7 +4,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 
-from pgrecon.convert.identifiers import ident
+from pgrecon.convert.identifiers import _quoted, ident
 from pgrecon.convert.namespace import NameRegistry
 from pgrecon.convert.residue import Residue
 
@@ -62,17 +62,23 @@ def _widen_maxvalue(high_value: str | None, key_count: int) -> str | None:
     return high_value
 
 
-def _part_keys(
+def _key_names(
     conn: sqlite3.Connection, owner: str, table: str, fact_table: str
-) -> str:
-    return ", ".join(
-        ident(r["column_name"])
+) -> list[str]:
+    return [
+        r["column_name"] or ""
         for r in conn.execute(
             f"SELECT column_name FROM {fact_table}"
             " WHERE owner = ? AND table_name = ? ORDER BY position",
             (owner, table),
         )
-    )
+    ]
+
+
+def _part_keys(
+    conn: sqlite3.Connection, owner: str, table: str, fact_table: str
+) -> str:
+    return ", ".join(ident(name) for name in _key_names(conn, owner, table, fact_table))
 
 
 def _partition_meta(
@@ -106,6 +112,158 @@ def _partition_meta(
         ),
         None,
     )
+
+
+_IDENTITY_KEY = "its key {key} is written as bigint, the type of an identity column"
+
+
+def _no_oracle_form(
+    conn: sqlite3.Connection,
+    owner: str,
+    table: str,
+    meta: _PartMeta,
+    key_types: dict[str, str],
+) -> str | None:
+    """Why a Paritas server would refuse Oracle's partition list here."""
+    levels = [(meta.ptype, "part_key_columns")]
+    if meta.subtype != "NONE":
+        if meta.ptype == "HASH":
+            return "the server takes no subpartitions below hash partitions"
+        levels.append((meta.subtype, "part_subkey_columns"))
+    for ptype, fact_table in levels:
+        keys = _key_names(conn, owner, table, fact_table)
+        if ptype == "LIST" and len(keys) > 1:
+            return "the server takes one key column for list partitions"
+        for key in keys:
+            written = key_types.get(key.upper(), "")
+            if ptype == "HASH" and written.startswith(("NCHAR", "NVARCHAR2")):
+                return f"its hash key {key} has a national character type"
+            if written == "bigint" and (
+                ptype == "HASH" or (meta.interval and fact_table == "part_key_columns")
+            ):
+                return _IDENTITY_KEY.format(key=key)
+    return None
+
+
+def _oracle_entry(
+    kind: str, ptype: str, name: str, high_value: str | None, truncated: int | None
+) -> str | None:
+    """One PARTITION or SUBPARTITION of Oracle's list, or None.
+
+    The bound is the text the dictionary holds, which is Oracle's own
+    expression. The name is quoted, as Oracle's generated DDL has it:
+    a partition name may be a word the server reserves.
+    """
+    entry = f"{kind} {_quoted(name)}"
+    if ptype == "HASH":
+        return entry
+    bound = (high_value or "").strip()
+    if truncated or not bound:
+        return None
+    if ptype == "LIST":
+        return f"{entry} VALUES ({bound})"
+    return f"{entry} VALUES LESS THAN ({bound})"
+
+
+def _oracle_clause(
+    conn: sqlite3.Connection,
+    owner: str,
+    table: str,
+    meta: _PartMeta,
+    key_types: dict[str, str],
+    residue: list[Residue],
+) -> tuple[str, int] | None:
+    """Oracle's own partition clause for a Paritas table, and its size.
+
+    Only what PostgreSQL's words cannot say is written this way: an
+    INTERVAL, whose partitions the server then makes itself, and hash
+    partitions, which hold the rows Oracle puts in them. None leaves
+    the table to the PostgreSQL form, with a note where that differs.
+    """
+    hashed = "HASH" in (meta.ptype, meta.subtype)
+    if not meta.interval and not hashed:
+        return None
+    reason = _no_oracle_form(conn, owner, table, meta, key_types)
+    if reason is not None:
+        lost = []
+        if meta.interval:
+            lost.append(
+                "the INTERVAL is lost and a row past the last partition is refused"
+            )
+        if hashed:
+            lost.append("a row may stand in another hash partition than on Oracle")
+        residue.append(
+            Residue(
+                owner,
+                table,
+                "note",
+                f"partitions are written in PostgreSQL's words, because {reason};"
+                f" {' and '.join(lost)}",
+            )
+        )
+        return None
+    parts = conn.execute(
+        "SELECT partition_name, high_value, truncated FROM part_partitions"
+        " WHERE owner = ? AND table_name = ? ORDER BY position",
+        (owner, table),
+    ).fetchall()
+    key_count = _key_count(conn, owner, table, "part_key_columns")
+    sub_keys = _key_count(conn, owner, table, "part_subkey_columns")
+    entries: list[str] = []
+    count = 0
+    for p in parts:
+        entry = _oracle_entry(
+            "PARTITION",
+            meta.ptype,
+            p["partition_name"],
+            _widen_maxvalue(p["high_value"], key_count),
+            p["truncated"],
+        )
+        subs: list[str | None] = []
+        if meta.subtype != "NONE":
+            subs = [
+                _oracle_entry(
+                    "SUBPARTITION",
+                    meta.subtype,
+                    s["subpartition_name"],
+                    _widen_maxvalue(s["high_value"], sub_keys),
+                    s["truncated"],
+                )
+                for s in conn.execute(
+                    "SELECT subpartition_name, high_value, truncated"
+                    " FROM part_subpartitions"
+                    " WHERE owner = ? AND table_name = ? AND partition_name = ?"
+                    " ORDER BY position",
+                    (owner, table, p["partition_name"]),
+                )
+            ]
+        if entry is None or None in subs or (meta.subtype != "NONE" and not subs):
+            # The PostgreSQL form names the partition at fault.
+            return None
+        if subs:
+            listed = ",\n".join(f"        {s}" for s in subs)
+            entry += f" (\n{listed}\n    )"
+        entries.append(f"    {entry}")
+        count += 1 + len(subs)
+    if not entries:
+        return None
+    clause = meta.clause
+    if meta.interval:
+        clause += f" INTERVAL ({meta.interval.strip()})"
+    if meta.subtype != "NONE":
+        clause += f" SUBPARTITION BY {meta.subtype} ({meta.subkeys})"
+    if meta.interval and meta.subtype != "NONE":
+        residue.append(
+            Residue(
+                owner,
+                table,
+                "note",
+                "a partition the server makes by the interval gets one"
+                " subpartition for every value; a subpartition template is"
+                " not in this dump, so set it by hand where the table had one",
+            )
+        )
+    return clause + " (\n" + ",\n".join(entries) + "\n)", count
 
 
 def _child_spec(
@@ -293,7 +451,7 @@ def _emit_partition_children(
 
     out.extend(statements)
     out.append("")
-    if meta.interval:
+    if meta.interval and not typed_dates:
         residue.append(
             Residue(
                 owner,
