@@ -172,10 +172,10 @@ def test_cli_refuses_a_target_the_server_is_not(
         ("VARCHAR2", (50, None, None, 50, "B"), "VARCHAR2(50 BYTE)"),
         ("VARCHAR2", (200, None, None, 50, "C"), "VARCHAR2(50 CHAR)"),
         ("VARCHAR2", (50, None, None), "VARCHAR2(50)"),
-        ("NVARCHAR2", (100, None, None, 50, "C"), "VARCHAR2(50 CHAR)"),
-        ("NVARCHAR2", (100, None, None), "VARCHAR2(50 CHAR)"),
+        ("NVARCHAR2", (100, None, None, 50, "C"), "NVARCHAR2(50)"),
+        ("NVARCHAR2", (100, None, None), "NVARCHAR2(50)"),
         ("CHAR", (3, None, None, 3, "B"), "CHAR(3 BYTE)"),
-        ("NCHAR", (6, None, None, 3, "C"), "CHAR(3 CHAR)"),
+        ("NCHAR", (6, None, None, 3, "C"), "NCHAR(3)"),
         ("CLOB", (4000, None, None), "CLOB"),
         ("NCLOB", (4000, None, None), "NCLOB"),
         ("BLOB", (4000, None, None), "BLOB"),
@@ -216,7 +216,7 @@ def test_paritas_type_notes() -> None:
     assert map_paritas_type("VARCHAR2", 50, None, None, 50, "B").note is None
     assert "national" in (map_paritas_type("NVARCHAR2", 100, None, None).note or "")
     assert "rounds" in (map_paritas_type("TIMESTAMP(9)", 11, None, 9).note or "")
-    assert "in bytes" in (map_paritas_type("NCHAR", 6, None, None, 3).note or "")
+    assert "national" in (map_paritas_type("NCHAR", 6, None, None, 3).note or "")
     tz = map_paritas_type("TIMESTAMP(9) WITH TIME ZONE", 13, None, 9).note or ""
     assert "offset" in tz and "rounds" in tz
     assert "x.getStringVal()" in (
@@ -278,7 +278,7 @@ def test_paritas_table_keeps_oracle_types(docs_db: Path) -> None:
     result = convert_schema(docs_db, Target.PARITAS)
     assert "    doc_id NUMBER(10) NOT NULL" in result.sql
     assert "    title VARCHAR2(80 BYTE) NOT NULL" in result.sql
-    assert "    label VARCHAR2(20 CHAR)" in result.sql
+    assert "    label NVARCHAR2(20)" in result.sql
     assert "    price NUMBER(8,2) DEFAULT 0" in result.sql
     assert "    filed DATE" in result.sql
     assert "    body CLOB" in result.sql

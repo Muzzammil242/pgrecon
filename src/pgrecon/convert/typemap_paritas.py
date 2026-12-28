@@ -3,9 +3,8 @@
 Paritas takes Oracle type names, so a column keeps the type it was
 declared with instead of the nearest PostgreSQL one: NUMBER stays
 NUMBER, DATE keeps its time of day, and a string keeps its BYTE or
-CHAR length semantics. The exceptions are the national string types,
-fractional seconds past six digits, and the types that mean nothing
-outside the source database.
+CHAR length semantics. The exceptions are fractional seconds past six
+digits, and the types that mean nothing outside the source database.
 """
 
 from pgrecon.convert.typemap import (
@@ -26,15 +25,10 @@ _ROUNDED = (
     "the precision is written as 6; a Paritas server rounds fractional"
     " seconds beyond microseconds to the nearest microsecond"
 )
-_NVARCHAR2 = (
-    "a Paritas server refuses the national type NVARCHAR2; the column is"
-    " written as VARCHAR2 with its width counted in characters, in the"
-    " database character set"
-)
-_NCHAR = (
-    "a Paritas server counts the width of the national type NCHAR in"
-    " bytes; the column is written as CHAR with its width counted in"
-    " characters, in the database character set"
+_NATIONAL = (
+    "a Paritas server keeps a national string in the database character"
+    " set, so that set must hold its characters; the width counts"
+    " characters"
 )
 _OFFSET = (
     "a Paritas server keeps the instant of a value but not the zone"
@@ -49,20 +43,16 @@ _XMLTYPE = (
 )
 
 
-def _sized(
-    name: str, width: int | None, char_used: str | None, national: str | None
-) -> Mapped:
+def _sized(name: str, width: int | None, char_used: str | None) -> Mapped:
     """A string type with its length semantics written out.
 
     The unit is explicit so the column does not depend on the server's
     default length semantics. A dump that predates the CHAR_USED fact
     has no unit to write, and the server's default then decides.
-    `national` is the note of a national type, whose width is always
-    counted in characters.
     """
     used = (char_used or "").strip().upper()
-    unit = " CHAR" if national or used == "C" else " BYTE" if used == "B" else ""
-    return Mapped(f"{name}({width}{unit})" if width else name, national)
+    unit = " CHAR" if used == "C" else " BYTE" if used == "B" else ""
+    return Mapped(f"{name}({width}{unit})" if width else name)
 
 
 def _precision(digits: str | None) -> tuple[str, str | None]:
@@ -101,13 +91,15 @@ def map_paritas_type(
         # column there can be compared, searched, sorted and indexed.
         return Mapped(dtype)
 
-    if dtype in ("VARCHAR2", "VARCHAR", "NVARCHAR2"):
+    if dtype in ("VARCHAR2", "VARCHAR", "CHAR"):
         width = _char_width(dtype, length, char_length)
-        note = _NVARCHAR2 if dtype == "NVARCHAR2" else None
-        return _sized("VARCHAR2", width, char_used, note)
-    if dtype in ("CHAR", "NCHAR"):
+        name = "CHAR" if dtype == "CHAR" else "VARCHAR2"
+        return _sized(name, width, char_used)
+    if dtype in ("NVARCHAR2", "NCHAR"):
+        # The width of a national type is a number of characters on
+        # Oracle and takes no unit.
         width = _char_width(dtype, length, char_length)
-        return _sized("CHAR", width, char_used, _NCHAR if dtype == "NCHAR" else None)
+        return Mapped(f"{dtype}({width})" if width else dtype, _NATIONAL)
     if dtype == "RAW":
         return Mapped(f"RAW({length})" if length else "RAW")
 
