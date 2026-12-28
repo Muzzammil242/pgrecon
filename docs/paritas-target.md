@@ -87,9 +87,10 @@ stays true for a Paritas target.
   A script that goes on keeps the caller's own `ON_ERROR_STOP`; set it
   to stop at the first statement the server refuses.
 - The guard uses `psql` meta commands (`\gset`, `\if`, `\quit`). The
-  Paritas `psql` runs them (M2), and the guard stops the script when
-  the setting is not known (M35). That it stops the script on a stock
-  PostgreSQL or on Paritas in PostgreSQL mode is `[not measured]`.
+  Paritas `psql` runs them (M2), and the guard stops the script on
+  Paritas in PostgreSQL mode (M38) and where the setting is not known
+  (M35). That it stops the script on a stock PostgreSQL is
+  `[not measured]`.
 
 ### 4.2 Assessment (rules, report, estimate)
 
@@ -454,8 +455,7 @@ One commit each, each with tests:
 
 On the Paritas server, still owed:
 
-- The guard run against a stock PostgreSQL and against a Paritas server
-  in PostgreSQL mode (it must stop the script on both).
+- The guard run against a stock PostgreSQL (it must stop the script).
 - Results of the rewrites the example does not use: NULL-safe `||`,
   day arithmetic, `DECODE`, and check conditions and defaults that
   hold expressions: section 5, item 2.
@@ -534,7 +534,8 @@ database; "two-byte character" there means a letter that takes two
 bytes in UTF8. M29 was run the same way on a later development
 build of the same version, and M30 to M34 on a third, later than
 both, all in December 2026. Everything from M10 on was run through the
-Oracle port, and so is every later check.
+Oracle port, and so is every later check, but for what M37 and M38
+say about a server in PostgreSQL mode.
 
 - M1. On both ports `select version()` returned `PostgreSQL 18.7
   (Paritas Postgres Enterprise Server 1.0.0) on <host>, compiled by
@@ -882,6 +883,12 @@ Oracle port, and so is every later check.
   kept between calls and kept apart between the two. Two things
   failed. A call `f(5)` with overloads for a number and for text was
   "not unique". A variable named `n#1`, which `flatten` quotes in lower
-  case, was not found when its package was first used. For a Paritas
-  target, use `convert`, which keeps packages as Oracle wrote them
-  (section 4.5).
+  case, was not found when its package was first used. Neither
+  happened on a Paritas server in PostgreSQL mode, where the same two
+  scripts gave every value expected. For a Paritas target, use
+  `convert`, which keeps packages as Oracle wrote them (section 4.5).
+- M38. On a Paritas server created in PostgreSQL mode (`initdb -m pg`),
+  the build of M35, the script for the example was given to `psql` with
+  `-f`, on standard input, with `-1` and with `-v ON_ERROR_STOP=0`.
+  Each time the guard stopped it with its message and `psql` ended with
+  status 3, and no table or other relation was created.
