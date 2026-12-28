@@ -165,6 +165,40 @@ def _oracle_entry(
     return f"{entry} VALUES LESS THAN ({bound})"
 
 
+_BOUND_MISSING = (
+    "a partition bound is missing from this dump; write the partition"
+    " clause by hand, as Oracle has it, to keep it"
+)
+
+
+def _interval_not_written(
+    conn: sqlite3.Connection,
+    owner: str,
+    table: str,
+    cause: str,
+    residue: list[Residue],
+) -> None:
+    """Say that a table lost its INTERVAL with its partitions.
+
+    Another line names the bound or the key at fault; that line alone
+    does not tell that the table made its own partitions.
+    """
+    row = conn.execute(
+        "SELECT interval FROM part_tables WHERE owner = ? AND table_name = ?",
+        (owner, table),
+    ).fetchone()
+    interval = ((row["interval"] if row else None) or "").strip()
+    if interval:
+        residue.append(
+            Residue(
+                owner,
+                table,
+                "note",
+                f"INTERVAL ({interval}) is not in the script, because {cause}",
+            )
+        )
+
+
 def _oracle_clause(
     conn: sqlite3.Connection,
     owner: str,
@@ -239,6 +273,7 @@ def _oracle_clause(
             ]
         if entry is None or None in subs or (meta.subtype != "NONE" and not subs):
             # The PostgreSQL form names the partition at fault.
+            _interval_not_written(conn, owner, table, _BOUND_MISSING, residue)
             return None
         if subs:
             listed = ",\n".join(f"        {s}" for s in subs)
@@ -246,6 +281,7 @@ def _oracle_clause(
         entries.append(f"    {entry}")
         count += 1 + len(subs)
     if not entries:
+        _interval_not_written(conn, owner, table, _BOUND_MISSING, residue)
         return None
     clause = meta.clause
     if meta.interval:

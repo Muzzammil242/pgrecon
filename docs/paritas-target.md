@@ -179,6 +179,10 @@ Limits, each with a residue line where the converter can see it:
   and a list key of more than one column `[not measured]`. Such a
   table is written as for PostgreSQL: it loses the interval, or its
   rows may stand in another hash partition than on Oracle.
+- A table whose dump lacks a partition bound, or holds one cut off,
+  is written without partitions, as for PostgreSQL, and so is one
+  whose key is a virtual column or was not converted. The residue
+  names what is at fault and the interval that is lost with it.
 - A partition the server makes in a table with subpartitions gets one
   subpartition for every value. The dump does not hold the table's
   subpartition template.

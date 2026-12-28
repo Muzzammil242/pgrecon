@@ -18,6 +18,7 @@ from pgrecon.convert.identifiers import (
 from pgrecon.convert.namespace import NameRegistry
 from pgrecon.convert.partitions import (
     _emit_partition_children,
+    _interval_not_written,
     _oracle_clause,
     _partition_meta,
 )
@@ -528,6 +529,14 @@ def emit_tables(
                     break
         if part_reason is not None:
             residue.append(Residue(owner, table, "partitioning", part_reason))
+            if paritas:
+                _interval_not_written(
+                    conn,
+                    owner,
+                    table,
+                    "the table is written without partitions",
+                    residue,
+                )
         if (t["temporary"] or "N") == "Y":
             residue.append(
                 Residue(

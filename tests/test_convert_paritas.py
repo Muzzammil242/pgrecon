@@ -1147,6 +1147,128 @@ def test_paritas_falls_back_to_the_postgres_partition_form(
     assert "PostgreSQL's words" in reasons[0] and reason in reasons[0]
 
 
+_ONE_SUB = (("P1", "S1", "1"),)
+
+
+@pytest.mark.parametrize(
+    ("subtype", "parts", "subs", "change", "fault"),
+    [
+        pytest.param(
+            "NONE",
+            (("P1", "10"), ("P2", "2")),
+            (),
+            "UPDATE part_partitions SET truncated = 1 WHERE position = 2",
+            "bound of partition P2",
+            id="bound cut off",
+        ),
+        pytest.param(
+            "NONE", (("P1", None),), (), "", "bound of partition P1", id="no bound"
+        ),
+        pytest.param(
+            "NONE", (), (), "", "bounds are not in this dump", id="no partitions"
+        ),
+        pytest.param(
+            "LIST",
+            (("P1", "10"),),
+            _ONE_SUB,
+            "UPDATE part_subpartitions SET truncated = 1",
+            "bound of subpartition S1",
+            id="subpartition bound cut off",
+        ),
+        pytest.param(
+            "LIST",
+            (("P1", "10"),),
+            (),
+            "",
+            "subpartitions of P1 are not in the dump",
+            id="no subpartitions",
+        ),
+        pytest.param(
+            "NONE",
+            (("P1", "10"),),
+            (),
+            "INSERT INTO column_defaults (owner, table_name, column_name,"
+            " default_text, virtual, truncated)"
+            " VALUES ('HR', 'EV', 'K', '\"ID\"+1', 'YES', 0)",
+            "partition key K is a virtual column",
+            id="virtual key",
+        ),
+        pytest.param(
+            "NONE",
+            (("P1", "10"),),
+            (),
+            "UPDATE part_key_columns SET column_name = 'GONE'",
+            "partition key GONE was not converted",
+            id="key not converted",
+        ),
+        pytest.param(
+            "NONE",
+            (("P1", "10"),),
+            (),
+            "DELETE FROM part_key_columns",
+            "needs a hand-designed layout",
+            id="no key",
+        ),
+    ],
+)
+def test_paritas_names_an_interval_lost_with_the_partitions(
+    tmp_path: Path,
+    subtype: str,
+    parts: tuple[tuple[str, str | None], ...],
+    subs: tuple[tuple[str, str, str | None], ...],
+    change: str,
+    fault: str,
+) -> None:
+    # The table is written without partitions. The residue names what
+    # is at fault, and also the INTERVAL that went with it.
+    db = _partitioned_db(
+        tmp_path, "RANGE", "10", subtype=subtype, parts=parts, subs=subs
+    )
+    conn = sqlite3.connect(db)
+    conn.execute(change)
+    conn.commit()
+    conn.close()
+    result = convert_schema(db, Target.PARITAS)
+    assert "INTERVAL" not in result.sql
+    assert "PARTITION OF" not in result.sql
+    reasons = _reasons(result, "EV")
+    assert len([r for r in reasons if fault in r]) == 1
+    assert len([r for r in reasons if r.startswith("INTERVAL (10) is not")]) == 1
+
+
+@pytest.mark.parametrize(
+    ("subtype", "change", "reason"),
+    [
+        ("HASH", "UPDATE part_subkey_columns SET column_name = 'N'", "national"),
+        (
+            "LIST",
+            "INSERT INTO part_subkey_columns (owner, table_name, column_name,"
+            " position) VALUES ('HR', 'EV', 'ID', 2)",
+            "one key column for list",
+        ),
+    ],
+)
+def test_paritas_names_an_interval_lost_with_the_subpartition_key(
+    tmp_path: Path, subtype: str, change: str, reason: str
+) -> None:
+    db = _partitioned_db(
+        tmp_path,
+        "RANGE",
+        "10",
+        subtype=subtype,
+        parts=(("P1", "10"),),
+        subs=_ONE_SUB,
+    )
+    conn = sqlite3.connect(db)
+    conn.execute(change)
+    conn.commit()
+    conn.close()
+    result = convert_schema(db, Target.PARITAS)
+    assert "INTERVAL" not in result.sql
+    (said,) = _reasons(result, "EV")
+    assert reason in said and "the INTERVAL is lost" in said
+
+
 def _units_db(tmp_path: Path, units: tuple[tuple[str, str, str], ...]) -> Path:
     from pgrecon.inventory.loader import _analyze_plsql
 
