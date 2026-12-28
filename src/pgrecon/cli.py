@@ -439,6 +439,39 @@ def convert(
 
 
 @app.command()
+def flatten(
+    db: Annotated[
+        Path,
+        typer.Option(exists=True, dir_okay=False, help="Inventory database."),
+    ] = Path("inventory.db"),
+    out: Annotated[
+        Path, typer.Option(help="Where to write the flattened package DDL.")
+    ] = Path("packages.sql"),
+    residue: Annotated[
+        Path, typer.Option(help="Where to write the residue report.")
+    ] = Path("packages_residue.txt"),
+) -> None:
+    """Flatten Oracle packages to PostgreSQL schemas, offline.
+
+    Members convert through the same mechanical rewriter as standalone
+    code; package state becomes typed session settings behind
+    generated getters and setters with guaranteed initialization.
+    Everything unprovable lands in the residue report by member.
+    """
+    from pgrecon.convert import residue_report
+    from pgrecon.flatten import flatten_packages
+
+    result = flatten_packages(db)
+    out.write_text(result.sql, encoding="utf-8", newline="\n")
+    residue.write_text(residue_report(result.residue), encoding="utf-8", newline="\n")
+    typer.echo(
+        f"Wrote {out} ({result.packages} packages, {result.members} members,"
+        f" {result.state_vars} state variables)"
+    )
+    typer.echo(f"Wrote {residue} ({len(result.residue)} residue items)")
+
+
+@app.command()
 def runbook(
     db: Annotated[
         Path,
