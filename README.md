@@ -256,6 +256,22 @@ Apply `packages.sql` after the converted schema. One difference stays
 and is noted in the residue: a session setting rolls back with its
 transaction, an Oracle package variable does not.
 
+For what stays in the residue, a language model can write a first
+draft:
+
+    pip install "pgrecon[draft]"
+    pgrecon draft --db sample.db --max-items 5
+
+This command sends the Oracle source of the chosen objects to the
+model's API and needs a key in `ANTHROPIC_API_KEY`. PostgreSQL's own
+parser reads each draft and never runs it. A draft marked `parsed` is
+well formed, nothing more: tables, columns, functions, and types are
+not looked up, SQL built as text is not read, and nobody has compared
+it with the Oracle source. One the parser could not read whole is
+marked `unchecked` and gets no `.sql` file. Drafts stay in their own
+directory until a person has reviewed them. `--model` and
+`PGRECON_MODEL` work here as they do for the assessment.
+
 Two rules hold for `convert`. Nothing invalid ships: CI applies the
 bundled sample's conversion to live PostgreSQL 16, 17, and 18 on
 every commit (the live-apply job in ci.yml), and development applies every change
@@ -318,8 +334,10 @@ pgrecon stands on excellent open source: the PL/SQL grammar from
 Porcelli, Ivan Kochurkin, and Mark Adams, turned into a parser by
 [ANTLR](https://www.antlr.org); Oracle-dialect SQL parsing by
 [sqlglot](https://github.com/tobymao/sqlglot); the CLI by
-[Typer](https://typer.tiangolo.com); and test infrastructure on
-Gerald Venzl's
+[Typer](https://typer.tiangolo.com); the parser behind the optional
+draft command by [postgast](https://github.com/eddieland/postgast) and
+[libpg_query](https://github.com/pganalyze/libpg_query); and test
+infrastructure on Gerald Venzl's
 [Oracle XE container images](https://github.com/gvenzl/oci-oracle-xe).
 Attributions are in [NOTICE](NOTICE).
 

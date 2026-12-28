@@ -504,6 +504,54 @@ def flatten(
 
 
 @app.command()
+def draft(
+    db: Annotated[
+        Path,
+        typer.Option(exists=True, dir_okay=False, help="Inventory database."),
+    ] = Path("inventory.db"),
+    out_dir: Annotated[
+        Path, typer.Option(help="Directory for the draft files and report.")
+    ] = Path("drafts"),
+    model: Annotated[
+        str | None,
+        typer.Option(envvar="PGRECON_MODEL", help="Model for the rewrites."),
+    ] = None,
+    max_items: Annotated[
+        int, typer.Option(min=1, help="Most residue items to draft in one run.")
+    ] = 5,
+) -> None:
+    """Draft rewrites for residue items with a language model.
+
+    This command SENDS the selected objects' Oracle source to the
+    model's API; it needs the draft extra and an API key. Drafts are
+    review material, never converted output: they land in their own
+    directory with a report. PostgreSQL's parser reads each one and
+    never runs it. Parsed means well formed, nothing more: names,
+    types, and behavior are not checked. A draft the parser could not
+    read whole is marked unchecked and gets no .sql file.
+    """
+    from pgrecon.ai.client import MODEL, AiUnavailable
+    from pgrecon.ai.drafts import draft_items
+    from pgrecon.ai.gate import NOT_PROVEN
+    from pgrecon.extras import MissingExtra
+
+    try:
+        drafts, spent = draft_items(
+            db, out_dir, model=model or MODEL, max_items=max_items
+        )
+    except (MissingExtra, AiUnavailable) as exc:
+        typer.echo(f"pgrecon: {exc}", err=True)
+        raise typer.Exit(1) from None
+    by_status: dict[str, int] = {}
+    for d in drafts:
+        by_status[d.status] = by_status.get(d.status, 0) + 1
+    summary = ", ".join(f"{n} {s}" for s, n in sorted(by_status.items()))
+    typer.echo(f"Drafted {len(drafts)} items ({summary}); tokens spent {spent}")
+    typer.echo(f"Wrote {out_dir / 'drafts_report.txt'}")
+    typer.echo(NOT_PROVEN)
+
+
+@app.command()
 def runbook(
     db: Annotated[
         Path,

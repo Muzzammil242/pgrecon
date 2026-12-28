@@ -22,6 +22,7 @@ pgrecon is one of the Paritas tools (https://paritas.tech/tools/).
   itself.
 
 The software itself has no commercial edition. The assessment report
-(`pgrecon assessment`) and the package flattener (`pgrecon flatten`)
-are part of pgrecon, under the same license as the rest, and questions
-about them belong in the issues like any other.
+(`pgrecon assessment`), the package flattener (`pgrecon flatten`) and
+the draft command (`pgrecon draft`) are part of pgrecon, under the same
+license as the rest, and questions about them belong in the issues like
+any other.

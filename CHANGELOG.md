@@ -17,11 +17,18 @@ Release notes are written by hand, grouped by area. Dates use YYYY-MM-DD.
 - pgrecon assessment --ai lets a language model write the prose
   sections. It is off by default, sends no object names and no client
   name unless asked to, and supplies no number. --model or the
-  variable PGRECON_MODEL names the model.
+  variable PGRECON_MODEL names the model, here and in draft.
+- New command pgrecon draft: a language model drafts rewrites for
+  residue items, for a person to review. It sends those objects'
+  Oracle source to the API. PostgreSQL's own parser reads every draft
+  without running it. A draft marked parsed is well formed, nothing
+  more; one the parser could not read whole is marked unchecked and
+  gets no .sql file. The parser comes from postgast, which is BSD
+  licensed.
 - These commands were written by Muzzammil Sarwar in a separate
   repository and are now part of pgrecon under Apache-2.0.
-- Their libraries are optional extras - report, pdf, and ai - and a
-  command says which one it is missing. The plain install keeps its
+- Their libraries are optional extras - report, pdf, ai, and draft - and
+  a command says which one it is missing. The plain install keeps its
   three dependencies.
 
 ## 0.7.4 - 2026-12-14
