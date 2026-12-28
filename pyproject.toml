@@ -39,6 +39,7 @@ dependencies = [
 report = ["jinja2>=3.1"]
 pdf = ["jinja2>=3.1", "playwright>=1.62.0"]
 ai = ["jinja2>=3.1", "anthropic>=0.122.0"]
+draft = ["anthropic>=0.122.0", "postgast>=0.5.0"]
 
 [project.scripts]
 pgrecon = "pgrecon.cli:app"
@@ -56,6 +57,9 @@ dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
     "pre-commit>=3.8",
+    "jinja2>=3.1",
+    "anthropic>=0.122.0",
+    "postgast>=0.5.0",
 ]
 
 [build-system]
