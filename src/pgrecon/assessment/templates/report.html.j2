@@ -143,6 +143,43 @@
 </table>
 {% endif %}
 
+{% if license.available %}
+<h2>License exposure</h2>
+<p>What the database reports about its own edition, hardware, and use of
+separately licensed features. These are the source system's facts;
+contract interpretation and pricing belong in the engagement, next to
+the actual agreements.</p>
+<div class="statgrid">
+  <div class="stat"><div class="v">{{ license.edition or "unknown" }}</div><div class="k">edition</div></div>
+  <div class="stat"><div class="v">{{ license.cpu_cores if license.cpu_cores is not none else "?" }}</div><div class="k">cpu cores</div></div>
+  <div class="stat"><div class="v">{{ license.cpu_count if license.cpu_count is not none else "?" }}</div><div class="k">cpu_count in force</div></div>
+  {% if license.processor_licenses %}
+  <div class="stat"><div class="v">{{ license.processor_licenses }}</div><div class="k">processor licenses (x86 0.5 factor)</div></div>
+  {% endif %}
+</div>
+{% for c in license.conflicts %}
+<p class="range"><span class="sev high">high</span> {{ c }}</p>
+{% endfor %}
+{% if license.options %}
+<table>
+  <tr><th>Licensed option</th><th>Evidence feature</th><th>In use now</th>
+      <th class="num">Detections</th><th>Last used</th><th>Note</th></tr>
+  {% for o in license.options %}
+  <tr><td>{{ o.option }}</td><td>{{ o.feature }}</td>
+      <td>{{ "yes" if o.currently_used else "historic" }}</td>
+      <td class="num">{{ o.detected_usages }}</td>
+      <td>{{ o.last_usage or "" }}</td><td>{{ o.note }}</td></tr>
+  {% endfor %}
+</table>
+<p>Every separately licensed option in use is cost that ends with the
+migration; every one in use without a matching license entry in the
+client's agreements is audit risk that ends with it too.</p>
+{% else %}
+<p>No separately licensed option shows usage in the database's own
+statistics: the estate runs on the edition's base feature set.</p>
+{% endif %}
+{% endif %}
+
 <h2>Migration hot spots</h2>
 <p>The ten objects concentrating the most remediation weight; these decide
 the project's shape and deserve design attention first.</p>

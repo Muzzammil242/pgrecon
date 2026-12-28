@@ -9,6 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from pgrecon.assessment.data import _grade, build_context, write_findings_csv
+from pgrecon.assessment.license import build_license_exposure
 from pgrecon.assessment.profiles import PROFILES, apply_profile
 from pgrecon.cli import app
 from pgrecon.effort import estimate
@@ -197,3 +198,82 @@ def test_report_escapes_text_from_the_dump(notes_db: Path, tmp_path: Path) -> No
     html = out.read_text(encoding="utf-8")
     assert "A &lt;i&gt; &amp; Co" in html
     assert "<b>HR</b>" not in html
+
+
+def _with_license_facts(db: Path, banner: str) -> Path:
+    conn = sqlite3.connect(db)
+    conn.executemany(
+        "INSERT INTO license_facts (key, value) VALUES (?, ?)",
+        [
+            ("banner", banner),
+            ("cpu_count", "16"),
+            ("num_cpu_cores", "16"),
+            ("num_cpus", "32"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO feature_usage"
+        " (name, version, detected_usages, currently_used, last_usage)"
+        " VALUES (?, ?, ?, ?, ?)",
+        [
+            ("Partitioning (user)", "19.0.0.0.0", 40, "TRUE", "2026-08-01"),
+            ("AWR Report", "19.0.0.0.0", 12, "FALSE", "2025-11-02"),
+            ("Job Scheduler", "19.0.0.0.0", 900, "TRUE", "2026-08-01"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    return db
+
+
+def test_license_exposure_maps_options_and_counts_processors(notes_db: Path) -> None:
+    db = _with_license_facts(
+        notes_db, "Oracle Database 19c Enterprise Edition Release 19.0.0.0.0"
+    )
+    lic = build_license_exposure(db)
+    assert lic.available and lic.edition == "Enterprise"
+    assert lic.cpu_cores == 16 and lic.processor_licenses == 8
+    by_option = {o.option: o for o in lic.options}
+    # Partitioning is in use now; AWR only historically; the scheduler
+    # is a base feature and must not appear at all.
+    assert by_option["Partitioning"].currently_used is True
+    assert by_option["Diagnostics Pack"].currently_used is False
+    assert "Job Scheduler" not in {o.feature for o in lic.options}
+    assert lic.conflicts == ()
+
+
+def test_license_conflict_fires_on_standard_edition(notes_db: Path) -> None:
+    db = _with_license_facts(
+        notes_db, "Oracle Database 19c Standard Edition 2 Release 19.0.0.0.0"
+    )
+    lic = build_license_exposure(db)
+    assert lic.edition == "Standard 2"
+    assert lic.processor_licenses is None
+    assert len(lic.conflicts) == 1 and "Partitioning" in lic.conflicts[0]
+
+
+def test_license_exposure_is_absent_without_facts(notes_db: Path) -> None:
+    assert build_license_exposure(notes_db).available is False
+
+
+def test_license_exposure_survives_an_older_inventory(notes_db: Path) -> None:
+    conn = sqlite3.connect(notes_db)
+    conn.executescript("DROP TABLE license_facts; DROP TABLE feature_usage;")
+    conn.close()
+    assert build_license_exposure(notes_db).available is False
+
+
+def test_report_carries_the_license_section(notes_db: Path, tmp_path: Path) -> None:
+    pytest.importorskip("jinja2")
+    db = _with_license_facts(
+        notes_db, "Oracle Database 19c Enterprise Edition Release 19.0.0.0.0"
+    )
+    out = tmp_path / "r.html"
+    code, output = _build(db, "--out", str(out))
+    assert code == 0, output
+    html = out.read_text(encoding="utf-8")
+    assert "License exposure" in html
+    assert "Partitioning" in html
+    assert "processor licenses" in html
+    # The section states facts and never a price.
+    assert "$" not in html.split("License exposure")[1].split("<h2>")[0]

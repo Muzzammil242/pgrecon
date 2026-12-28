@@ -10,6 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
+from pgrecon.assessment.license import build_license_exposure
 from pgrecon.assessment.profiles import PROFILES, apply_profile
 from pgrecon.effort import estimate, person_months
 from pgrecon.rules import all_rules
@@ -165,6 +166,7 @@ def build_context(
 
     letter, meaning = _grade(result.expected)
     return {
+        "license": build_license_exposure(db),
         "client": client,
         "profile": profile_name,
         "schema": meta.get("schema", "unknown"),
